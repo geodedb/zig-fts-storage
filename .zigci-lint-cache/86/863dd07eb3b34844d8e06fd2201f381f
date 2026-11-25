@@ -1,0 +1,31 @@
+12:101:2:ZL300.max_line_length:line exceeds 100 characters (103)
+13:101:2:ZL300.max_line_length:line exceeds 100 characters (103)
+7:9:1:ZL009.var_should_be_const:variable 'tag' is never reassigned; consider using 'const'
+12:9:1:ZL010.magic_number:magic number 0x5b; consider using a named constant
+12:15:1:ZL010.magic_number:magic number 0xdc; consider using a named constant
+12:21:1:ZL010.magic_number:magic number 0xc1; consider using a named constant
+12:27:1:ZL010.magic_number:magic number 0x46; consider using a named constant
+12:33:1:ZL010.magic_number:magic number 0xbf; consider using a named constant
+12:39:1:ZL010.magic_number:magic number 0x60; consider using a named constant
+12:45:1:ZL010.magic_number:magic number 0x75; consider using a named constant
+12:51:1:ZL010.magic_number:magic number 0x4e; consider using a named constant
+12:57:1:ZL010.magic_number:magic number 0x6a; consider using a named constant
+12:63:1:ZL010.magic_number:magic number 0x04; consider using a named constant
+12:69:1:ZL010.magic_number:magic number 0x24; consider using a named constant
+12:75:1:ZL010.magic_number:magic number 0x26; consider using a named constant
+12:87:1:ZL010.magic_number:magic number 0x95; consider using a named constant
+12:93:1:ZL010.magic_number:magic number 0x75; consider using a named constant
+12:99:1:ZL010.magic_number:magic number 0xc7; consider using a named constant
+13:9:1:ZL010.magic_number:magic number 0x5a; consider using a named constant
+13:21:1:ZL010.magic_number:magic number 0x3f; consider using a named constant
+13:33:1:ZL010.magic_number:magic number 0x9d; consider using a named constant
+13:39:1:ZL010.magic_number:magic number 0x27; consider using a named constant
+13:45:1:ZL010.magic_number:magic number 0x39; consider using a named constant
+13:51:1:ZL010.magic_number:magic number 0x83; consider using a named constant
+13:57:1:ZL010.magic_number:magic number 0x9d; consider using a named constant
+13:63:1:ZL010.magic_number:magic number 0xec; consider using a named constant
+13:69:1:ZL010.magic_number:magic number 0x58; consider using a named constant
+13:75:1:ZL010.magic_number:magic number 0xb9; consider using a named constant
+13:87:1:ZL010.magic_number:magic number 0xec; consider using a named constant
+13:93:1:ZL010.magic_number:magic number 0x38; consider using a named constant
+13:99:1:ZL010.magic_number:magic number 0x43; consider using a named constant

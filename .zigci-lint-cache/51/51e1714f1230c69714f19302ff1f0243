@@ -1,0 +1,4 @@
+7:1:1:ZL011.missing_doc_comment:public declaration 'WalError' is missing documentation
+16:1:1:ZL011.missing_doc_comment:public declaration 'ManifestError' is missing documentation
+25:1:1:ZL011.missing_doc_comment:public declaration 'SegmentError' is missing documentation
+37:1:1:ZL011.missing_doc_comment:public declaration 'EngineError' is missing documentation

@@ -1,0 +1,34 @@
+13:11:1:ZL203.const_snakecase:constant 'BM25_K1' should use snake_case (or PascalCase for types)
+14:11:1:ZL203.const_snakecase:constant 'BM25_B' should use snake_case (or PascalCase for types)
+27:31:2:ZL301.max_function_lines:function exceeds 80 lines (265)
+322:9:2:ZL302.max_params:function has too many parameters (7 > 6)
+261:38:2:ZL303.max_nesting:nesting depth exceeds 4 (7)
+139:13:1:ZL009.var_should_be_const:variable 'df_total' is never reassigned; consider using 'const'
+338:17:1:ZL009.var_should_be_const:variable 'i' is never reassigned; consider using 'const'
+393:13:1:ZL009.var_should_be_const:variable 'i' is never reassigned; consider using 'const'
+402:17:1:ZL009.var_should_be_const:variable 'it' is never reassigned; consider using 'const'
+510:9:1:ZL009.var_should_be_const:variable 'rare_it' is never reassigned; consider using 'const'
+514:9:1:ZL009.var_should_be_const:variable 'common_it' is never reassigned; consider using 'const'
+546:9:1:ZL009.var_should_be_const:variable 'iter' is never reassigned; consider using 'const'
+560:9:1:ZL009.var_should_be_const:variable 'tmp_dir' is never reassigned; consider using 'const'
+564:9:1:ZL009.var_should_be_const:variable 'eng' is never reassigned; consider using 'const'
+579:9:1:ZL009.var_should_be_const:variable 'phrase' is never reassigned; consider using 'const'
+447:78:1:ZL010.magic_number:magic number 5; consider using a named constant
+452:74:1:ZL010.magic_number:magic number 10; consider using a named constant
+459:74:1:ZL010.magic_number:magic number 20; consider using a named constant
+460:27:1:ZL010.magic_number:magic number 3; consider using a named constant
+471:42:1:ZL010.magic_number:magic number 3; consider using a named constant
+473:42:1:ZL010.magic_number:magic number 20; consider using a named constant
+479:42:1:ZL010.magic_number:magic number 10; consider using a named constant
+503:27:1:ZL010.magic_number:magic number 3; consider using a named constant
+536:27:1:ZL010.magic_number:magic number 3; consider using a named constant
+571:48:1:ZL010.magic_number:magic number 3; consider using a named constant
+14:1:1:ZL011.missing_doc_comment:public declaration 'BM25_B' is missing documentation
+29:1:1:ZL011.missing_doc_comment:public declaration 'TermIterator' is missing documentation
+97:5:1:ZL011.missing_doc_comment:public declaration 'init' is missing documentation
+168:5:1:ZL011.missing_doc_comment:public declaration 'deinit' is missing documentation
+233:5:1:ZL011.missing_doc_comment:public declaration 'next' is missing documentation
+308:5:1:ZL011.missing_doc_comment:public declaration 'init' is missing documentation
+365:5:1:ZL011.missing_doc_comment:public declaration 'deinit' is missing documentation
+370:5:1:ZL011.missing_doc_comment:public declaration 'next' is missing documentation
+332:36:1:ZL603.missing_defer_cleanup:resource '.alloc(' may not be properly cleaned up; consider using defer

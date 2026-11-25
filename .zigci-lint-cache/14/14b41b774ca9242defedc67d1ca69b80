@@ -1,0 +1,12 @@
+30:76:2:ZL303.max_nesting:nesting depth exceeds 4 (5)
+191:9:1:ZL009.var_should_be_const:variable 'tmp_dir' is never reassigned; consider using 'const'
+196:9:1:ZL009.var_should_be_const:variable 'ctx' is never reassigned; consider using 'const'
+22:18:1:ZL010.magic_number:magic number 3; consider using a named constant
+84:74:1:ZL010.magic_number:magic number 5; consider using a named constant
+84:77:1:ZL010.magic_number:magic number 3; consider using a named constant
+113:27:1:ZL010.magic_number:magic number 3; consider using a named constant
+118:54:1:ZL010.magic_number:magic number 4; consider using a named constant
+136:27:1:ZL010.magic_number:magic number 3; consider using a named constant
+140:42:1:ZL010.magic_number:magic number 3; consider using a named constant
+141:42:1:ZL010.magic_number:magic number 3; consider using a named constant
+197:29:1:ZL603.missing_defer_cleanup:resource 'std.Thread.spawn(' may not be properly cleaned up; consider using defer

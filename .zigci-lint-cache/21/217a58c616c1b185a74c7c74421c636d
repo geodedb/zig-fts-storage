@@ -1,0 +1,124 @@
+1049:95:2:ZL002.no_unreachable:use of 'unreachable' may hide bugs
+1060:56:3:ZL003.no_empty_catch:empty catch block suppresses errors
+1318:56:3:ZL003.no_empty_catch:empty catch block suppresses errors
+1049:89:2:ZL004.no_catch_unreachable:catch unreachable suppresses error handling
+330:101:2:ZL300.max_line_length:line exceeds 100 characters (103)
+360:101:2:ZL300.max_line_length:line exceeds 100 characters (103)
+413:101:2:ZL300.max_line_length:line exceeds 100 characters (102)
+557:101:2:ZL300.max_line_length:line exceeds 100 characters (107)
+691:101:2:ZL300.max_line_length:line exceeds 100 characters (101)
+781:101:2:ZL300.max_line_length:line exceeds 100 characters (110)
+875:101:2:ZL300.max_line_length:line exceeds 100 characters (104)
+909:101:2:ZL300.max_line_length:line exceeds 100 characters (114)
+1049:101:2:ZL300.max_line_length:line exceeds 100 characters (106)
+1111:101:2:ZL300.max_line_length:line exceeds 100 characters (113)
+1112:101:2:ZL300.max_line_length:line exceeds 100 characters (104)
+1169:101:2:ZL300.max_line_length:line exceeds 100 characters (101)
+1277:101:2:ZL300.max_line_length:line exceeds 100 characters (111)
+203:9:2:ZL301.max_function_lines:function exceeds 80 lines (229)
+553:5:2:ZL301.max_function_lines:function exceeds 80 lines (106)
+731:9:2:ZL301.max_function_lines:function exceeds 80 lines (114)
+862:9:2:ZL301.max_function_lines:function exceeds 80 lines (100)
+1023:5:2:ZL301.max_function_lines:function exceeds 80 lines (153)
+1235:9:2:ZL301.max_function_lines:function exceeds 80 lines (101)
+355:26:2:ZL303.max_nesting:nesting depth exceeds 4 (6)
+216:13:1:ZL009.var_should_be_const:variable 'engine' is never reassigned; consider using 'const'
+303:21:1:ZL009.var_should_be_const:variable 'm_mut' is never reassigned; consider using 'const'
+351:21:1:ZL009.var_should_be_const:variable 'name_buf' is never reassigned; consider using 'const'
+359:21:1:ZL009.var_should_be_const:variable 'bad_buf' is never reassigned; consider using 'const'
+393:17:1:ZL009.var_should_be_const:variable 'ts_it' is never reassigned; consider using 'const'
+398:13:1:ZL009.var_should_be_const:variable 'mt_it' is never reassigned; consider using 'const'
+496:13:1:ZL009.var_should_be_const:variable 'iov' is never reassigned; consider using 'const'
+563:13:1:ZL009.var_should_be_const:variable 'reader' is never reassigned; consider using 'const'
+582:13:1:ZL009.var_should_be_const:variable 'all' is never reassigned; consider using 'const'
+596:13:1:ZL009.var_should_be_const:variable 'total_payload_bytes' is never reassigned; consider using 'const'
+612:21:1:ZL009.var_should_be_const:variable 'rec_mut' is never reassigned; consider using 'const'
+620:13:1:ZL009.var_should_be_const:variable 'committed' is never reassigned; consider using 'const'
+637:13:1:ZL009.var_should_be_const:variable 'pos_buf' is never reassigned; consider using 'const'
+666:13:1:ZL009.var_should_be_const:variable 'pos' is never reassigned; consider using 'const'
+688:17:1:ZL009.var_should_be_const:variable 'i' is never reassigned; consider using 'const'
+746:17:1:ZL009.var_should_be_const:variable 'i' is never reassigned; consider using 'const'
+759:13:1:ZL009.var_should_be_const:variable 'payload_list' is never reassigned; consider using 'const'
+768:13:1:ZL009.var_should_be_const:variable 'estimated' is never reassigned; consider using 'const'
+774:13:1:ZL009.var_should_be_const:variable 'num_buf' is never reassigned; consider using 'const'
+786:21:1:ZL009.var_should_be_const:variable 'vbuf' is never reassigned; consider using 'const'
+876:21:1:ZL009.var_should_be_const:variable 'i' is never reassigned; consider using 'const'
+885:13:1:ZL009.var_should_be_const:variable 'payload_list' is never reassigned; consider using 'const'
+889:17:1:ZL009.var_should_be_const:variable 'per_doc' is never reassigned; consider using 'const'
+898:13:1:ZL009.var_should_be_const:variable 'num_buf' is never reassigned; consider using 'const'
+914:25:1:ZL009.var_should_be_const:variable 'vbuf' is never reassigned; consider using 'const'
+1048:13:1:ZL009.var_should_be_const:variable 'seg_name_buf' is never reassigned; consider using 'const'
+1091:17:1:ZL009.var_should_be_const:variable 'sum' is never reassigned; consider using 'const'
+1092:17:1:ZL009.var_should_be_const:variable 'it' is never reassigned; consider using 'const'
+1244:13:1:ZL009.var_should_be_const:variable 'merged_mt' is never reassigned; consider using 'const'
+1248:17:1:ZL009.var_should_be_const:variable 'term_it' is never reassigned; consider using 'const'
+1252:25:1:ZL009.var_should_be_const:variable 'post_it' is never reassigned; consider using 'const'
+1266:13:1:ZL009.var_should_be_const:variable 'writer' is never reassigned; consider using 'const'
+1316:17:1:ZL009.var_should_be_const:variable 'name_buf' is never reassigned; consider using 'const'
+1331:13:1:ZL009.var_should_be_const:variable 'n_it' is never reassigned; consider using 'const'
+1393:13:1:ZL009.var_should_be_const:variable 'eng3' is never reassigned; consider using 'const'
+1433:13:1:ZL009.var_should_be_const:variable 'docs_buf' is never reassigned; consider using 'const'
+1437:13:1:ZL009.var_should_be_const:variable 'term_buf' is never reassigned; consider using 'const'
+1438:13:1:ZL009.var_should_be_const:variable 'i' is never reassigned; consider using 'const'
+1455:13:1:ZL009.var_should_be_const:variable 'eng2' is never reassigned; consider using 'const'
+1699:13:1:ZL009.var_should_be_const:variable 'iter' is never reassigned; consider using 'const'
+1753:9:1:ZL009.var_should_be_const:variable 'tmp_dir' is never reassigned; consider using 'const'
+1768:13:1:ZL009.var_should_be_const:variable 'wal_dir' is never reassigned; consider using 'const'
+1783:13:1:ZL009.var_should_be_const:variable 'pbuf' is never reassigned; consider using 'const'
+1785:13:1:ZL009.var_should_be_const:variable 'len_buf' is never reassigned; consider using 'const'
+1791:13:1:ZL009.var_should_be_const:variable 'vbuf' is never reassigned; consider using 'const'
+1814:13:1:ZL009.var_should_be_const:variable 'eng' is never reassigned; consider using 'const'
+255:53:1:ZL010.magic_number:magic number 0o700; consider using a named constant
+258:58:1:ZL010.magic_number:magic number 0o700; consider using a named constant
+420:43:1:ZL010.magic_number:magic number 0o600; consider using a named constant
+770:26:1:ZL010.magic_number:magic number 4; consider using a named constant
+770:62:1:ZL010.magic_number:magic number 5; consider using a named constant
+890:42:1:ZL010.magic_number:magic number 4; consider using a named constant
+890:78:1:ZL010.magic_number:magic number 5; consider using a named constant
+1145:43:1:ZL010.magic_number:magic number 0o600; consider using a named constant
+1353:75:1:ZL010.magic_number:magic number 5; consider using a named constant
+1387:70:1:ZL010.magic_number:magic number 10; consider using a named constant
+1388:32:1:ZL010.magic_number:magic number 3; consider using a named constant
+1529:47:1:ZL010.magic_number:magic number 3; consider using a named constant
+1533:73:1:ZL010.magic_number:magic number 10; consider using a named constant
+1533:77:1:ZL010.magic_number:magic number 11; consider using a named constant
+1533:81:1:ZL010.magic_number:magic number 12; consider using a named constant
+1533:85:1:ZL010.magic_number:magic number 13; consider using a named constant
+1533:89:1:ZL010.magic_number:magic number 14; consider using a named constant
+1536:31:1:ZL010.magic_number:magic number 3; consider using a named constant
+1541:47:1:ZL010.magic_number:magic number 3; consider using a named constant
+1543:69:1:ZL010.magic_number:magic number 3; consider using a named constant
+1547:81:1:ZL010.magic_number:magic number 3; consider using a named constant
+1548:31:1:ZL010.magic_number:magic number 4; consider using a named constant
+1549:72:1:ZL010.magic_number:magic number 4; consider using a named constant
+1556:47:1:ZL010.magic_number:magic number 3; consider using a named constant
+1558:69:1:ZL010.magic_number:magic number 3; consider using a named constant
+1575:31:1:ZL010.magic_number:magic number 3; consider using a named constant
+1586:34:1:ZL010.magic_number:magic number 3; consider using a named constant
+1619:32:1:ZL010.magic_number:magic number 0xFF; consider using a named constant
+1742:76:1:ZL010.magic_number:magic number 3; consider using a named constant
+1743:36:1:ZL010.magic_number:magic number 3; consider using a named constant
+1776:23:1:ZL010.magic_number:magic number 999; consider using a named constant
+1786:41:1:ZL010.magic_number:magic number 5; consider using a named constant
+1797:23:1:ZL010.magic_number:magic number 999; consider using a named constant
+1798:23:1:ZL010.magic_number:magic number 42; consider using a named constant
+12:1:1:ZL011.missing_doc_comment:public declaration 'Error' is missing documentation
+14:1:1:ZL011.missing_doc_comment:public declaration 'TermPosting' is missing documentation
+75:1:1:ZL011.missing_doc_comment:public declaration 'Engine' is missing documentation
+451:5:1:ZL011.missing_doc_comment:public declaration 'deinit' is missing documentation
+731:5:1:ZL011.missing_doc_comment:public declaration 'indexDocument' is missing documentation
+963:5:1:ZL011.missing_doc_comment:public declaration 'deleteDocument' is missing documentation
+1011:5:1:ZL011.missing_doc_comment:public declaration 'flush' is missing documentation
+325:31:1:ZL501.hardcoded_path_separator:hardcoded path may not work across operating systems; consider using std.fs.path
+541:56:1:ZL501.hardcoded_path_separator:hardcoded path may not work across operating systems; consider using std.fs.path
+489:29:1:ZL603.missing_defer_cleanup:resource '.openFile(' may not be properly cleaned up; consider using defer
+557:34:1:ZL603.missing_defer_cleanup:resource '.openFile(' may not be properly cleaned up; consider using defer
+1583:30:1:ZL603.missing_defer_cleanup:resource '.openFile(' may not be properly cleaned up; consider using defer
+1621:30:1:ZL603.missing_defer_cleanup:resource '.openFile(' may not be properly cleaned up; consider using defer
+1770:30:1:ZL603.missing_defer_cleanup:resource '.openFile(' may not be properly cleaned up; consider using defer
+262:38:1:ZL603.missing_defer_cleanup:resource '.openDir(' may not be properly cleaned up; consider using defer
+264:38:1:ZL603.missing_defer_cleanup:resource '.openDir(' may not be properly cleaned up; consider using defer
+1581:38:1:ZL603.missing_defer_cleanup:resource '.openDir(' may not be properly cleaned up; consider using defer
+1768:38:1:ZL603.missing_defer_cleanup:resource '.openDir(' may not be properly cleaned up; consider using defer
+1191:28:1:ZL603.missing_defer_cleanup:resource 'std.Thread.spawn(' may not be properly cleaned up; consider using defer
+75:18:1:ZL605.large_struct_copy:struct 'Engine' has 70 fields; consider passing by pointer to avoid copies

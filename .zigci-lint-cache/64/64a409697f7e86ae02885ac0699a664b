@@ -1,0 +1,56 @@
+284:43:3:ZL003.no_empty_catch:empty catch block suppresses errors
+157:11:1:ZL203.const_snakecase:constant 'AEAD_NONCE_LEN' should use snake_case (or PascalCase for types)
+158:11:1:ZL203.const_snakecase:constant 'AEAD_TAG_LEN' should use snake_case (or PascalCase for types)
+159:11:1:ZL203.const_snakecase:constant 'AEAD_KEY_LEN' should use snake_case (or PascalCase for types)
+160:11:1:ZL203.const_snakecase:constant 'AEAD_OVERHEAD' should use snake_case (or PascalCase for types)
+224:101:2:ZL300.max_line_length:line exceeds 100 characters (120)
+158:33:3:ZL109.fips_unguarded_crypto:'std.crypto.' bypasses the FIPS crypto_backend seam; route through crypto_backend or annotate '// fips-exempt: non-security'
+159:33:3:ZL109.fips_unguarded_crypto:'std.crypto.' bypasses the FIPS crypto_backend seam; route through crypto_backend or annotate '// fips-exempt: non-security'
+142:12:3:ZL109.fips_unguarded_crypto:'std.hash.' bypasses the FIPS crypto_backend seam; route through crypto_backend or annotate '// fips-exempt: non-security'
+86:9:1:ZL009.var_should_be_const:variable 'shift' is never reassigned; consider using 'const'
+87:9:1:ZL009.var_should_be_const:variable 'i' is never reassigned; consider using 'const'
+111:9:1:ZL009.var_should_be_const:variable 'mut_val' is never reassigned; consider using 'const'
+112:9:1:ZL009.var_should_be_const:variable 'i' is never reassigned; consider using 'const'
+115:13:1:ZL009.var_should_be_const:variable 'byte' is never reassigned; consider using 'const'
+173:9:1:ZL009.var_should_be_const:variable 'nonce' is never reassigned; consider using 'const'
+182:9:1:ZL009.var_should_be_const:variable 'tag' is never reassigned; consider using 'const'
+183:9:1:ZL009.var_should_be_const:variable 'key_arr' is never reassigned; consider using 'const'
+207:9:1:ZL009.var_should_be_const:variable 'nonce' is never reassigned; consider using 'const'
+213:9:1:ZL009.var_should_be_const:variable 'tag' is never reassigned; consider using 'const'
+216:9:1:ZL009.var_should_be_const:variable 'key_arr' is never reassigned; consider using 'const'
+257:9:1:ZL009.var_should_be_const:variable 'rand_bytes' is never reassigned; consider using 'const'
+262:9:1:ZL009.var_should_be_const:variable 'tmp_path_buf' is never reassigned; consider using 'const'
+265:9:1:ZL009.var_should_be_const:variable 'hex_buf' is never reassigned; consider using 'const'
+299:9:1:ZL009.var_should_be_const:variable 'buf' is never reassigned; consider using 'const'
+308:9:1:ZL009.var_should_be_const:variable 'buf' is never reassigned; consider using 'const'
+324:9:1:ZL009.var_should_be_const:variable 'tmp_dir' is never reassigned; consider using 'const'
+335:9:1:ZL009.var_should_be_const:variable 'iter' is never reassigned; consider using 'const'
+41:43:1:ZL010.magic_number:magic number 4; consider using a named constant
+42:14:1:ZL010.magic_number:magic number 4; consider using a named constant
+58:17:1:ZL010.magic_number:magic number 4; consider using a named constant
+69:51:1:ZL010.magic_number:magic number 4; consider using a named constant
+94:22:1:ZL010.magic_number:magic number 63; consider using a named constant
+94:37:1:ZL010.magic_number:magic number 0xfe; consider using a named constant
+95:35:1:ZL010.magic_number:magic number 0x7f; consider using a named constant
+99:18:1:ZL010.magic_number:magic number 7; consider using a named constant
+116:21:1:ZL010.magic_number:magic number 7; consider using a named constant
+267:41:1:ZL010.magic_number:magic number 4; consider using a named constant
+268:44:1:ZL010.magic_number:magic number 0x0f; consider using a named constant
+280:33:1:ZL010.magic_number:magic number 0o600; consider using a named constant
+303:42:1:ZL010.magic_number:magic number 1337; consider using a named constant
+320:42:1:ZL010.magic_number:magic number 2258662080; consider using a named constant
+350:23:1:ZL010.magic_number:magic number 0x37; consider using a named constant
+35:1:1:ZL011.missing_doc_comment:public declaration 'writeU16Le' is missing documentation
+40:1:1:ZL011.missing_doc_comment:public declaration 'writeU32Le' is missing documentation
+45:1:1:ZL011.missing_doc_comment:public declaration 'writeU64Le' is missing documentation
+50:1:1:ZL011.missing_doc_comment:public declaration 'readU16Le' is missing documentation
+56:1:1:ZL011.missing_doc_comment:public declaration 'readU32Le' is missing documentation
+62:1:1:ZL011.missing_doc_comment:public declaration 'readU64Le' is missing documentation
+68:1:1:ZL011.missing_doc_comment:public declaration 'readU32LeAt' is missing documentation
+141:1:1:ZL011.missing_doc_comment:public declaration 'hashCrc32c' is missing documentation
+157:1:1:ZL011.missing_doc_comment:public declaration 'AEAD_NONCE_LEN' is missing documentation
+158:1:1:ZL011.missing_doc_comment:public declaration 'AEAD_TAG_LEN' is missing documentation
+159:1:1:ZL011.missing_doc_comment:public declaration 'AEAD_KEY_LEN' is missing documentation
+160:1:1:ZL011.missing_doc_comment:public declaration 'AEAD_OVERHEAD' is missing documentation
+162:1:1:ZL011.missing_doc_comment:public declaration 'aeadEncrypt' is missing documentation
+199:1:1:ZL011.missing_doc_comment:public declaration 'aeadDecrypt' is missing documentation

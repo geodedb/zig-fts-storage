@@ -1,0 +1,8 @@
+26:9:1:ZL009.var_should_be_const:variable 'stdout_buffer' is never reassigned; consider using 'const'
+27:9:1:ZL009.var_should_be_const:variable 'stdout_writer' is never reassigned; consider using 'const'
+30:9:1:ZL009.var_should_be_const:variable 'stderr_buffer' is never reassigned; consider using 'const'
+31:9:1:ZL009.var_should_be_const:variable 'stderr_writer' is never reassigned; consider using 'const'
+90:9:1:ZL009.var_should_be_const:variable 'dir' is never reassigned; consider using 'const'
+93:9:1:ZL009.var_should_be_const:variable 'engine' is never reassigned; consider using 'const'
+57:24:1:ZL010.magic_number:magic number 3; consider using a named constant
+22:1:1:ZL011.missing_doc_comment:public declaration 'main' is missing documentation

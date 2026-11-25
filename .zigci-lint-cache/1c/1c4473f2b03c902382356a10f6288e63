@@ -1,0 +1,8 @@
+16:9:1:ZL009.var_should_be_const:variable 'tmp_dir' is never reassigned; consider using 'const'
+20:9:1:ZL009.var_should_be_const:variable 'eng' is never reassigned; consider using 'const'
+23:9:1:ZL009.var_should_be_const:variable 'i' is never reassigned; consider using 'const'
+25:13:1:ZL009.var_should_be_const:variable 'term_buf' is never reassigned; consider using 'const'
+32:17:1:ZL010.magic_number:magic number 250; consider using a named constant
+32:24:1:ZL010.magic_number:magic number 249; consider using a named constant
+38:54:1:ZL010.magic_number:magic number 4; consider using a named constant
+39:42:1:ZL010.magic_number:magic number 4; consider using a named constant

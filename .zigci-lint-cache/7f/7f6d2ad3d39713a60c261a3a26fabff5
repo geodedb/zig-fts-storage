@@ -1,0 +1,59 @@
+41:101:2:ZL300.max_line_length:line exceeds 100 characters (110)
+59:101:2:ZL300.max_line_length:line exceeds 100 characters (106)
+79:101:2:ZL300.max_line_length:line exceeds 100 characters (106)
+354:101:2:ZL300.max_line_length:line exceeds 100 characters (112)
+167:26:3:ZL109.fips_unguarded_crypto:'std.crypto.' bypasses the FIPS crypto_backend seam; route through crypto_backend or annotate '// fips-exempt: non-security'
+267:26:3:ZL109.fips_unguarded_crypto:'std.crypto.' bypasses the FIPS crypto_backend seam; route through crypto_backend or annotate '// fips-exempt: non-security'
+256:22:3:ZL109.fips_unguarded_crypto:'std.hash.' bypasses the FIPS crypto_backend seam; route through crypto_backend or annotate '// fips-exempt: non-security'
+44:13:1:ZL009.var_should_be_const:variable 'pos' is never reassigned; consider using 'const'
+65:13:1:ZL009.var_should_be_const:variable 'num_buf' is never reassigned; consider using 'const'
+70:13:1:ZL009.var_should_be_const:variable 'len_buf' is never reassigned; consider using 'const'
+82:13:1:ZL009.var_should_be_const:variable 'pos' is never reassigned; consider using 'const'
+148:13:1:ZL009.var_should_be_const:variable 'w' is never reassigned; consider using 'const'
+168:17:1:ZL009.var_should_be_const:variable 'tag' is never reassigned; consider using 'const'
+226:13:1:ZL009.var_should_be_const:variable 'header_buf' is never reassigned; consider using 'const'
+227:13:1:ZL009.var_should_be_const:variable 'header_iov' is never reassigned; consider using 'const'
+235:13:1:ZL009.var_should_be_const:variable 'pos' is never reassigned; consider using 'const'
+248:13:1:ZL009.var_should_be_const:variable 'payload_iov' is never reassigned; consider using 'const'
+253:13:1:ZL009.var_should_be_const:variable 'crc_pos' is never reassigned; consider using 'const'
+256:13:1:ZL009.var_should_be_const:variable 'hasher' is never reassigned; consider using 'const'
+268:17:1:ZL009.var_should_be_const:variable 'stored_tag' is never reassigned; consider using 'const'
+269:17:1:ZL009.var_should_be_const:variable 'tag_iov' is never reassigned; consider using 'const'
+273:17:1:ZL009.var_should_be_const:variable 'computed_tag' is never reassigned; consider using 'const'
+274:17:1:ZL009.var_should_be_const:variable 'hmac_ctx' is never reassigned; consider using 'const'
+338:9:1:ZL009.var_should_be_const:variable 'tmp_dir' is never reassigned; consider using 'const'
+348:13:1:ZL009.var_should_be_const:variable 'writer' is never reassigned; consider using 'const'
+364:13:1:ZL009.var_should_be_const:variable 'reader' is never reassigned; consider using 'const'
+368:13:1:ZL009.var_should_be_const:variable 'r1' is never reassigned; consider using 'const'
+375:13:1:ZL009.var_should_be_const:variable 'r2' is never reassigned; consider using 'const'
+16:17:1:ZL010.magic_number:magic number 3; consider using a named constant
+17:18:1:ZL010.magic_number:magic number 4; consider using a named constant
+24:26:1:ZL010.magic_number:magic number 4; consider using a named constant
+80:36:1:ZL010.magic_number:magic number 4; consider using a named constant
+80:40:1:ZL010.magic_number:magic number 4; consider using a named constant
+90:44:1:ZL010.magic_number:magic number 4; consider using a named constant
+226:38:1:ZL010.magic_number:magic number 4; consider using a named constant
+250:42:1:ZL010.magic_number:magic number 4; consider using a named constant
+302:19:1:ZL010.magic_number:magic number 999; consider using a named constant
+303:19:1:ZL010.magic_number:magic number 12345; consider using a named constant
+331:16:1:ZL010.magic_number:magic number 0xFF; consider using a named constant
+354:81:1:ZL010.magic_number:magic number 10; consider using a named constant
+379:46:1:ZL010.magic_number:magic number 10; consider using a named constant
+9:1:1:ZL011.missing_doc_comment:public declaration 'Error' is missing documentation
+11:1:1:ZL011.missing_doc_comment:public declaration 'WalRecordType' is missing documentation
+29:1:1:ZL011.missing_doc_comment:public declaration 'WalRecord' is missing documentation
+35:5:1:ZL011.missing_doc_comment:public declaration 'deinit' is missing documentation
+39:5:1:ZL011.missing_doc_comment:public declaration 'serialize' is missing documentation
+79:5:1:ZL011.missing_doc_comment:public declaration 'deserialize' is missing documentation
+114:1:1:ZL011.missing_doc_comment:public declaration 'WalWriter' is missing documentation
+132:5:1:ZL011.missing_doc_comment:public declaration 'init' is missing documentation
+142:5:1:ZL011.missing_doc_comment:public declaration 'initWithHmac' is missing documentation
+153:5:1:ZL011.missing_doc_comment:public declaration 'deinit' is missing documentation
+157:5:1:ZL011.missing_doc_comment:public declaration 'append' is missing documentation
+177:5:1:ZL011.missing_doc_comment:public declaration 'sync' is missing documentation
+193:1:1:ZL011.missing_doc_comment:public declaration 'WalReader' is missing documentation
+203:5:1:ZL011.missing_doc_comment:public declaration 'init' is missing documentation
+211:5:1:ZL011.missing_doc_comment:public declaration 'initWithHmac' is missing documentation
+362:37:1:ZL603.missing_defer_cleanup:resource '.openFile(' may not be properly cleaned up; consider using defer
+42:30:1:ZL603.missing_defer_cleanup:resource '.alloc(' may not be properly cleaned up; consider using defer
+169:17:1:ZL603.missing_defer_cleanup:resource '.create(' may not be properly cleaned up; consider using defer

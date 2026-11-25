@@ -1,0 +1,51 @@
+12:11:1:ZL203.const_snakecase:constant 'MANIFEST_MAGIC' should use snake_case (or PascalCase for types)
+13:11:1:ZL203.const_snakecase:constant 'MANIFEST_VERSION' should use snake_case (or PascalCase for types)
+97:101:2:ZL300.max_line_length:line exceeds 100 characters (104)
+129:101:2:ZL300.max_line_length:line exceeds 100 characters (119)
+183:101:2:ZL300.max_line_length:line exceeds 100 characters (121)
+241:101:2:ZL300.max_line_length:line exceeds 100 characters (107)
+265:101:2:ZL300.max_line_length:line exceeds 100 characters (130)
+187:9:2:ZL302.max_params:function has too many parameters (7 > 6)
+67:13:1:ZL009.var_should_be_const:variable 'pos' is never reassigned; consider using 'const'
+95:17:1:ZL009.var_should_be_const:variable 'tag' is never reassigned; consider using 'const'
+127:17:1:ZL009.var_should_be_const:variable 'computed_tag' is never reassigned; consider using 'const'
+139:13:1:ZL009.var_should_be_const:variable 'pos' is never reassigned; consider using 'const'
+152:13:1:ZL009.var_should_be_const:variable 'i' is never reassigned; consider using 'const'
+160:17:1:ZL009.var_should_be_const:variable 'reserved' is never reassigned; consider using 'const'
+232:9:1:ZL009.var_should_be_const:variable 'm2' is never reassigned; consider using 'const'
+266:9:1:ZL009.var_should_be_const:variable 'buf' is never reassigned; consider using 'const'
+268:9:1:ZL009.var_should_be_const:variable 'pos' is never reassigned; consider using 'const'
+283:9:1:ZL009.var_should_be_const:variable 'm' is never reassigned; consider using 'const'
+24:32:1:ZL010.magic_number:magic number 7; consider using a named constant
+85:35:1:ZL010.magic_number:magic number 7; consider using a named constant
+86:20:1:ZL010.magic_number:magic number 7; consider using a named constant
+149:56:1:ZL010.magic_number:magic number 40; consider using a named constant
+161:47:1:ZL010.magic_number:magic number 7; consider using a named constant
+162:20:1:ZL010.magic_number:magic number 7; consider using a named constant
+208:20:1:ZL010.magic_number:magic number 42; consider using a named constant
+210:23:1:ZL010.magic_number:magic number 500; consider using a named constant
+211:24:1:ZL010.magic_number:magic number 10; consider using a named constant
+216:28:1:ZL010.magic_number:magic number 5; consider using a named constant
+217:24:1:ZL010.magic_number:magic number 999; consider using a named constant
+222:22:1:ZL010.magic_number:magic number 200; consider using a named constant
+224:24:1:ZL010.magic_number:magic number 1500; consider using a named constant
+243:42:1:ZL010.magic_number:magic number 999; consider using a named constant
+244:42:1:ZL010.magic_number:magic number 1500; consider using a named constant
+256:17:1:ZL010.magic_number:magic number 0xFF; consider using a named constant
+274:34:1:ZL010.magic_number:magic number 0xFFFFFFFF; consider using a named constant
+284:20:1:ZL010.magic_number:magic number 7; consider using a named constant
+285:32:1:ZL010.magic_number:magic number 11; consider using a named constant
+286:23:1:ZL010.magic_number:magic number 3; consider using a named constant
+287:24:1:ZL010.magic_number:magic number 9; consider using a named constant
+290:23:1:ZL010.magic_number:magic number 0x42; consider using a named constant
+10:1:1:ZL011.missing_doc_comment:public declaration 'Error' is missing documentation
+12:1:1:ZL011.missing_doc_comment:public declaration 'MANIFEST_MAGIC' is missing documentation
+13:1:1:ZL011.missing_doc_comment:public declaration 'MANIFEST_VERSION' is missing documentation
+15:1:1:ZL011.missing_doc_comment:public declaration 'SegmentEntry' is missing documentation
+27:1:1:ZL011.missing_doc_comment:public declaration 'Manifest' is missing documentation
+35:5:1:ZL011.missing_doc_comment:public declaration 'deinit' is missing documentation
+39:5:1:ZL011.missing_doc_comment:public declaration 'serialize' is missing documentation
+104:5:1:ZL011.missing_doc_comment:public declaration 'deserialize' is missing documentation
+108:5:1:ZL011.missing_doc_comment:public declaration 'deserializeWithHmac' is missing documentation
+183:5:1:ZL011.missing_doc_comment:public declaration 'writeToFile' is missing documentation
+187:5:1:ZL011.missing_doc_comment:public declaration 'writeToFileWithHmac' is missing documentation
