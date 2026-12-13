@@ -21,7 +21,7 @@ default:
   tags:
     - company
     - linux
-    - x86
+    - amd64
 
 include:
   - component: gitlab.devnw.com/platform/ci-catalog/mr-policy@v1.64.2
@@ -36,26 +36,26 @@ include:
   # Security scanning
   - component: gitlab.devnw.com/platform/ci-catalog/security-gitleaks@v1.58.0
     inputs:
-      tags: ["company", "linux", "x86"]
+      tags: ["company", "linux", amd64]
 
   # SBOM
   - component: gitlab.devnw.com/platform/ci-catalog/sbom-generate@v1.58.0
     inputs:
-      tags: ["company", "linux", "x86"]
+      tags: ["company", "linux", amd64]
   - component: gitlab.devnw.com/platform/ci-catalog/sbom-scan@v1.58.0
     inputs:
-      tags: ["company", "linux", "x86"]
+      tags: ["company", "linux", amd64]
 
   # Release
   - component: gitlab.devnw.com/platform/ci-catalog/release-semantic@v1.58.0
     inputs:
-      tags: ["company", "linux", "x86"]
+      tags: ["company", "linux", amd64]
       release_auth: job_token
 
   # Zig formatting (Linux).
   - component: gitlab.devnw.com/platform/ci-catalog/zig-format@v1.58.0
     inputs:
-      tags: ["company", "linux", "x86"]
+      tags: ["company", "linux", amd64]
       zig_version: "0.16.0"
     # DO-4: include benchmarks/ and build.zig so the formatter covers every
     # checked-in Zig source, not just the library + tests + examples.
@@ -64,7 +64,7 @@ include:
   # Zig build (Linux): static lib + CLI + check-compile.
   - component: gitlab.devnw.com/platform/ci-catalog/zig-build@v1.58.0
     inputs:
-      tags: ["company", "linux", "x86"]
+      tags: ["company", "linux", amd64]
       stage: build
       zig_version: "0.16.0"
       build_options: "build check"
@@ -72,41 +72,41 @@ include:
   # Zig tests — Linux matrix across optimize modes + integration + stress.
   - component: gitlab.devnw.com/platform/ci-catalog/zig-test@v1.58.0
     inputs:
-      tags: ["company", "linux", "x86"]
+      tags: ["company", "linux", amd64]
       zig_version: "0.16.0"
       job_suffix: "-unit-debug"
       test_step: "test"
       optimize: "Debug"
   - component: gitlab.devnw.com/platform/ci-catalog/zig-test@v1.58.0
     inputs:
-      tags: ["company", "linux", "x86"]
+      tags: ["company", "linux", amd64]
       zig_version: "0.16.0"
       job_suffix: "-unit-releasesafe"
       test_step: "test"
       optimize: "ReleaseSafe"
   - component: gitlab.devnw.com/platform/ci-catalog/zig-test@v1.58.0
     inputs:
-      tags: ["company", "linux", "x86"]
+      tags: ["company", "linux", amd64]
       zig_version: "0.16.0"
       job_suffix: "-unit-releasefast"
       test_step: "test"
       optimize: "ReleaseFast"
   - component: gitlab.devnw.com/platform/ci-catalog/zig-test@v1.58.0
     inputs:
-      tags: ["company", "linux", "x86"]
+      tags: ["company", "linux", amd64]
       zig_version: "0.16.0"
       job_suffix: "-unit-releasesmall"
       test_step: "test"
       optimize: "ReleaseSmall"
   - component: gitlab.devnw.com/platform/ci-catalog/zig-test@v1.58.0
     inputs:
-      tags: ["company", "linux", "x86"]
+      tags: ["company", "linux", amd64]
       zig_version: "0.16.0"
       job_suffix: "-integration"
       test_step: "test-integration"
   - component: gitlab.devnw.com/platform/ci-catalog/zig-test@v1.58.0
     inputs:
-      tags: ["company", "linux", "x86"]
+      tags: ["company", "linux", amd64]
       zig_version: "0.16.0"
       job_suffix: "-stress"
       test_step: "test-stress"
@@ -121,7 +121,7 @@ include:
   # a default-branch nightly extension.
   - component: gitlab.devnw.com/platform/ci-catalog/zig-fuzz@v1.59.0
     inputs:
-      tags: ["company", "linux", "x86"]
+      tags: ["company", "linux", amd64]
       zig_version: "0.16.0"
       test_step: "test"
       test_options: "--fuzz"
@@ -185,7 +185,7 @@ include:
       tags: ["company", "windows"]
   - component: gitlab.devnw.com/platform/ci-catalog/zig-version-tag-check@v1.58.0
     inputs:
-      tags: ["company", "linux", "x86"]
+      tags: ["company", "linux", amd64]
 
 variables:
   ZIG_VERSION: "0.16.0"
@@ -310,7 +310,7 @@ benchmark-regression:
   stage: performance
   # These scenarios fsync millions of individual WAL records. EBS-backed
   # overflow workers time out before completing the unchanged workload.
-  tags: [company, linux, x86, local-nvme]
+  tags: [company, linux, amd64, local-nvme]
   resource_group: fts-storage-benchmark
   rules: *bench-rules
   # Advisory (the posture the header comment above always prescribed):
@@ -387,7 +387,7 @@ fips-deps:
     policy: pull-push
   # Pin to x86: fips-deps hands a compiled OpenSSL to test-fips as an
   # artifact, so both jobs must run on the same CPU architecture.
-  tags: [company, linux, x86]
+  tags: [company, linux, amd64]
   # Provider provisioning uses C/Perl, so this job does not install Zig.
   before_script:
     - apt-get update -qq
@@ -416,7 +416,7 @@ test-fips:
   stage: test
   # Pin to x86: fips-deps hands a compiled OpenSSL to test-fips as an
   # artifact, so both jobs must run on the same CPU architecture.
-  tags: [company, linux, x86]
+  tags: [company, linux, amd64]
   script:
     - OPENSSL_CONF="$CI_PROJECT_DIR/.openssl-fips/ssl/openssl.cnf" zig build test -Dfips=true -Dopenssl_path="$CI_PROJECT_DIR/.openssl-fips" --summary all
   needs:
@@ -429,7 +429,7 @@ test-fips:
 hook-env-regression:
   stage: lint
   image: python:3.15-slim-bookworm
-  tags: [company, linux, x86]
+  tags: [company, linux, amd64]
   before_script:
     - apt-get update -qq && apt-get install -y --no-install-recommends git
   script:
