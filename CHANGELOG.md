@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-14
+
+### Changed
+
+- Release the FIPS v0.1.4 dependency pin for SONNY-6477 convergence.
+
 ## [0.1.5] - 2026-09-12
 
 ### Changed
