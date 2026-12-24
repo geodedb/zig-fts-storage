@@ -43,6 +43,11 @@ pub const SegmentError = error{
 };
 
 pub const EngineError = error{
+    /// A write failed in a way only a reopen can put right (SONNY-8470).
+    ReopenRequired,
+    /// A log record is damaged and a later write follows it: not the end of
+    /// an interrupted write. The log is left as it is (SONNY-8470).
+    WalCorrupted,
     EmptyTerm,
     TermTooLong,
     PositionCountTooLarge,

@@ -157,6 +157,9 @@ pub const WalWriter = struct {
     }
 
     pub fn append(self: *WalWriter, record: WalRecord) !void {
+        // `next()` takes a longer record for a torn tail: it and everything
+        // after it would be dropped at the next open (SONNY-8470).
+        if (record.payload.len > limits.MAX_WAL_PAYLOAD_BYTES) return error.PayloadTooLarge;
         self.scratch.clearRetainingCapacity();
         try record.serializeInto(self.allocator, &self.scratch);
 
@@ -182,6 +185,13 @@ pub const WalWriter = struct {
 
     pub fn sync(self: *WalWriter) !void {
         try self.file.sync(self.io);
+    }
+
+    /// Cut the log back to `offset`. After a failed write or sync the bytes
+    /// past it may or may not reach the disk (SONNY-8470).
+    pub fn rollback(self: *WalWriter, offset: u64) !void {
+        try self.file.setLength(self.io, offset);
+        self.offset = offset;
     }
 
     /// Append a record and immediately fsync the WAL. The Engine always pairs
@@ -238,6 +248,40 @@ pub const WalReader = struct {
         var r = WalReader.init(io, file, allocator);
         r.hmac_key = hmac_key;
         return r;
+    }
+
+    /// Whether a later write follows the record at `consumed`, where `next()`
+    /// stopped. The engine starts each write with its only BEGIN and syncs it
+    /// before the next one, so a BEGIN after the damage proves that what is
+    /// damaged had been synced. Other records after it prove nothing: the
+    /// pages of an interrupted write reach the disk in any order.
+    /// `last_txn`: the highest transaction read before it (SONNY-8470).
+    pub fn laterWriteFollows(self: *WalReader, last_txn: u64) !bool {
+        const record_len = 1 + 8 + 8 + 4 + 4;
+        // fips-exempt: compile-time tag length only (HMAC goes through the seam).
+        const tag_len = std.crypto.auth.hmac.sha2.HmacSha256.mac_length;
+        const need: usize = if (self.hmac_key != null) record_len + tag_len else record_len;
+        const buf = try self.allocator.alloc(u8, 64 * 1024);
+        defer self.allocator.free(buf);
+        var start = self.consumed + 1;
+        while (true) {
+            const got = try self.file.readPositionalAll(self.io, buf, start);
+            if (got < need) return false;
+            for (0..got - need + 1) |i| {
+                const rec = buf[i..][0..need];
+                if (rec[0] != @intFromEnum(WalRecordType.begin)) continue;
+                if (std.mem.readInt(u64, rec[1..9], .little) <= last_txn) continue;
+                if (!std.mem.allEqual(u8, rec[17..21], 0)) continue;
+                if (std.mem.readInt(u32, rec[21..25], .little) != utils.hashCrc32c(rec[0..21])) continue;
+                if (self.hmac_key) |key| {
+                    var tag: [tag_len]u8 = undefined;
+                    _ = backend.Mac.hmac(.sha256, key, rec[0..record_len], &tag) catch return error.InvalidData;
+                    if (!std.mem.eql(u8, &tag, rec[record_len..])) continue;
+                }
+                return true;
+            }
+            start += got - need + 1;
+        }
     }
 
     fn readNext(self: *WalReader, buffer: []u8) !usize {

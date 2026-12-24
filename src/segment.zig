@@ -200,6 +200,10 @@ pub const SegmentWriter = struct {
         var seg_dir_name_buf: [64]u8 = undefined;
         const seg_dir_name = try std.fmt.bufPrint(&seg_dir_name_buf, "seg_{d}", .{self.segment_id});
 
+        // No manifest names this segment yet. What a failed try left is not
+        // part of it: an optional file would be read as if it were.
+        try self.dir.deleteTree(self.io, seg_dir_name);
+
         // Create segment directory with owner-only perms (SEC-09, SEC-EXT-0302).
         self.dir.createDir(self.io, seg_dir_name, utils.dirMode(0o700)) catch |err| {
             if (err != error.PathAlreadyExists) return err;
@@ -211,6 +215,10 @@ pub const SegmentWriter = struct {
         try self.writeDictionaryAndPostings(&seg_dir, memtable);
         try self.writeTombstones(&seg_dir, memtable);
         try self.writeNorms(&seg_dir, memtable);
+
+        // The names of the files, and of the directory (SONNY-8470).
+        try utils.syncDir(self.io, seg_dir);
+        try utils.syncDir(self.io, self.dir);
     }
 
     /// Write `buf` to `seg_dir/name`, transparently AEAD-encrypting first
@@ -245,9 +253,7 @@ pub const SegmentWriter = struct {
         // manifest referencing this file and Phase 3 truncates the WAL.
         // Without this, a durable manifest can point at torn segment pages
         // that no WAL replay can repair (durable-reference/volatile-data
-        // inversion). Directory-entry durability (the rename/creation
-        // itself) remains a documented std.Io.Dir limitation — see
-        // utils.atomicWrite.
+        // inversion). writeMemtable syncs the directories.
         try file.sync(self.io);
     }
 
@@ -321,6 +327,10 @@ pub const SegmentWriter = struct {
         std.mem.writeInt(u32, num_buf[0..4], @intCast(memtable.dictionary.count()), .little);
         try dict_buf.appendSlice(self.allocator, num_buf[0..4]);
 
+        // Postings are in insertion order, the deltas need id order.
+        var order: std.ArrayListUnmanaged(usize) = .empty;
+        defer order.deinit(self.allocator);
+
         var buf: [32]u8 = undefined;
         var it = memtable.dictionary.iterator();
         while (it.next()) |entry| {
@@ -347,10 +357,18 @@ pub const SegmentWriter = struct {
             // three streams in flight; positions span comes from one
             // contiguous pool, not per-posting heap-pointer dereferences.
             var last_doc_id: u64 = 0;
-            const n = list.count();
-            var i: usize = 0;
-            while (i < n) : (i += 1) {
-                const doc_id = list.doc_ids.items[i];
+            try order.resize(self.allocator, list.count());
+            for (order.items, 0..) |*o, i| o.* = i;
+            const ids = list.doc_ids.items;
+            if (!std.sort.isSorted(u64, ids, {}, std.sort.asc(u64))) {
+                std.mem.sort(usize, order.items, ids, struct {
+                    fn lessThan(doc_ids: []const u64, a: usize, b: usize) bool {
+                        return doc_ids[a] < doc_ids[b];
+                    }
+                }.lessThan);
+            }
+            for (order.items) |i| {
+                const doc_id = ids[i];
                 const tf = list.tfs.items[i];
                 const pos_start: usize = @intCast(list.positions_offsets.items[i]);
                 const pos_end: usize = @intCast(list.positions_offsets.items[i + 1]);
@@ -460,6 +478,9 @@ pub const SegmentReader = struct {
     /// segment is v2-enveloped (magic+version header), 0 for legacy. Used
     /// by the plaintext positional-read path in search().
     postings_base: u64 = 0,
+    /// The checksum of a plaintext, enveloped postings.bin was verified
+    /// (`verifyPostings`). Atomic: concurrent searches share the reader.
+    postings_verified: std.atomic.Value(bool) = .init(false),
 
     pub const FileFormat = enum { auto, enveloped, legacy };
 
@@ -645,6 +666,29 @@ pub const SegmentReader = struct {
         }
     };
 
+    /// Check postings.bin against its checksum before anything is read from
+    /// it: once, on first use rather than at open, which would read every
+    /// segment in full. Legacy segments have no checksum (SONNY-8470).
+    fn verifyPostings(self: *SegmentReader) !void {
+        if (self.postings_verified.load(.acquire)) return;
+        const size = (try self.postings_file.stat(self.io)).size;
+        if (size < 12) return error.Incomplete;
+        // fips-exempt: non-security — CRC32c integrity checksum.
+        var hasher = std.hash.crc.Crc32Iscsi.init();
+        var buf: [16 * 1024]u8 = undefined;
+        var off: u64 = 0;
+        while (off < size - 4) {
+            const want: usize = @intCast(@min(buf.len, size - 4 - off));
+            const got = try self.postings_file.readPositionalAll(self.io, buf[0..want], off);
+            if (got != want) return error.Incomplete;
+            hasher.update(buf[0..want]);
+            off += want;
+        }
+        if (try self.postings_file.readPositionalAll(self.io, buf[0..4], off) != 4) return error.Incomplete;
+        if (std.mem.readInt(u32, buf[0..4], .little) != hasher.final()) return error.ChecksumMismatch;
+        self.postings_verified.store(true, .release);
+    }
+
     pub fn search(self: *SegmentReader, term: []const u8) !?PostingIterator {
         if (self.dictionary.get(term)) |entry| {
             if (entry.postings_len > limits.MAX_POSTINGS_BYTES) return error.PostingsTooLarge;
@@ -686,6 +730,7 @@ pub const SegmentReader = struct {
             // init (WRK-033) so we do not pay an openDir + openFile + close
             // per query (PERF-0005, PERF-0007). The buffer is owned by the
             // iterator because postings.bin is not memory-resident.
+            if (self.file_format == .enveloped) try self.verifyPostings();
             const owned_data = try self.allocator.alloc(u8, postings_len_usize);
             errdefer self.allocator.free(owned_data);
             var index: usize = 0;
@@ -814,15 +859,17 @@ pub const SegmentReader = struct {
         // GSP-9: detect the segment's file format on terms.hash FIRST — its
         // magic is unambiguous (see SEGMENT_FILE_MAGIC). Every other file in
         // the segment must then match.
-        const dict_buf_opt = try self.readSegmentFile("terms.hash", .auto);
+        // Every segment has one.
+        const terms_buf = try self.readSegmentFile("terms.hash", .auto) orelse return error.InvalidData;
+        var terms_owned = true;
+        errdefer if (terms_owned) self.allocator.free(terms_buf);
 
         // GSP-5: materialize AEAD postings before dictionary parse so its
         // length bounds the (offset, len) validation below. For the v2
         // plaintext path, verify the postings header eagerly and account
         // for the 8-byte payload base + 4-byte CRC trailer; whole-file CRC
-        // verification for plaintext postings is deliberately skipped at
-        // open (O(file) read) — integrity there = checked decode (GSP-4)
-        // + extent validation (GSP-5) + AEAD when enabled.
+        // verification for plaintext postings is left to the first search
+        // (`verifyPostings`), not done at open (O(file) read).
         if (self.aead_key != null) {
             self.postings_data = (try self.readSegmentFile("postings.bin", self.file_format)) orelse
                 try self.allocator.alloc(u8, 0);
@@ -855,7 +902,9 @@ pub const SegmentReader = struct {
         // per-segment arena instead of N individual `dupe` allocations.
         // Two-pass over dict_buf — first to compute total term bytes so the
         // arena can be sized exactly, second to copy + register entries.
-        if (dict_buf_opt) |dict_buf| {
+        {
+            const dict_buf = terms_buf;
+            terms_owned = false;
             defer self.allocator.free(dict_buf);
             var pos: usize = 0;
             if (dict_buf.len < 4) return error.Incomplete;
@@ -922,11 +971,13 @@ pub const SegmentReader = struct {
                 // exceed the byte length of its postings run.
                 if (df > len) return error.InvalidData;
 
-                self.dictionary.putAssumeCapacityNoClobber(key_slice, .{
+                const gop = self.dictionary.getOrPutAssumeCapacity(key_slice);
+                if (gop.found_existing) return error.InvalidData;
+                gop.value_ptr.* = .{
                     .df = df,
                     .postings_offset = offset,
                     .postings_len = len,
-                });
+                };
             }
         }
 
@@ -943,7 +994,7 @@ pub const SegmentReader = struct {
             while (i < count) : (i += 1) {
                 if (pos + 8 > ts_buf.len) return error.Incomplete;
                 const doc_id = utils.readU64Le(ts_buf, &pos);
-                self.tombstones.putAssumeCapacityNoClobber(doc_id, {});
+                if (self.tombstones.fetchPutAssumeCapacity(doc_id, {}) != null) return error.InvalidData;
             }
         }
 
@@ -962,7 +1013,7 @@ pub const SegmentReader = struct {
                 if (pos + 12 > norms_buf.len) return error.Incomplete;
                 const doc_id = utils.readU64Le(norms_buf, &pos);
                 const length = utils.readU32Le(norms_buf, &pos);
-                self.norms.putAssumeCapacityNoClobber(doc_id, length);
+                if (self.norms.fetchPutAssumeCapacity(doc_id, length) != null) return error.InvalidData;
             }
         }
     }
