@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Posting order, memory ownership and durability on error paths of the log, flush, compaction and reopen (SONNY-8470).
 
 - `indexDocumentBatch` writes one BEGIN record for the whole batch instead of one per document; the record format is unchanged and older versions read it. A damaged log record that a later write follows is now an error (`WalCorrupted`) instead of the end of the log. A batch interrupted while an older version wrote it can be refused the same way after the upgrade (SONNY-8470).
+- `indexDocument` and `indexDocumentBatch` succeed once the write is durable, also when the automatic flush after it fails. That failure is logged; the next write or delete tries the flush again before it logs anything, and returns the error if it fails again. `flush()` still returns its error directly (SONNY-8470).
 
 ## [0.1.7] - 2026-12-14
 
