@@ -2,6 +2,7 @@
 // Copyright (c) 2024-2026 CodePros
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const utils = @import("utils.zig");
 const manifest = @import("manifest.zig");
@@ -158,6 +159,9 @@ pub const Engine = struct {
     /// replays the log (SONNY-8470).
     reopen_required: bool = false,
 
+    /// TEST-ONLY: documents in the memtable that start an automatic flush.
+    test_flush_docs: if (builtin.is_test) u64 else void = if (builtin.is_test) limits.DEFAULT_MEMTABLE_FLUSH_THRESHOLD_DOCS else {},
+
     /// Thread that owns this Engine instance. Captured in `init`; every
     /// mutating method asserts the caller is on the same thread in debug
     /// builds (SEC-EXT-0701). The Engine is single-threaded by contract —
@@ -254,6 +258,7 @@ pub const Engine = struct {
         engine.pending_flush = null;
         engine.pending_flush_err = null;
         engine.reopen_required = false;
+        if (builtin.is_test) engine.test_flush_docs = limits.DEFAULT_MEMTABLE_FLUSH_THRESHOLD_DOCS;
 
         // Ensure subdirectories exist. Dir mode 0o700 (owner-only) keeps the
         // WAL and segment data unreadable to other local users on POSIX
@@ -993,7 +998,7 @@ pub const Engine = struct {
         // Auto-flush so memtable memory is bounded regardless of caller
         // behavior (SEC-EXT-0702). The threshold is currently a compile-time
         // constant; configurable per-engine threshold is deferred.
-        if (self.memtable.total_docs >= limits.DEFAULT_MEMTABLE_FLUSH_THRESHOLD_DOCS) {
+        if (self.flushDue()) {
             // We already hold the writer lock; use the locked variant to
             // avoid recursive acquisition (Io.RwLock is non-reentrant).
             try self.flushLocked();
@@ -1119,7 +1124,7 @@ pub const Engine = struct {
         // threshold (SEC-EXT-0702). Single check at the end of the batch
         // matches the prior per-doc check semantics for any reasonable
         // batch size.
-        if (self.memtable.total_docs >= limits.DEFAULT_MEMTABLE_FLUSH_THRESHOLD_DOCS) {
+        if (self.flushDue()) {
             // We already hold the writer lock; use the locked variant to
             // avoid recursive acquisition (Io.RwLock is non-reentrant).
             try self.flushLocked();
@@ -1189,11 +1194,16 @@ pub const Engine = struct {
         // Symmetrical auto-flush check (SEC-EXT-0702). Deletes alone won't
         // bump total_docs but a delete that follows a burst of indexing may
         // push us over the threshold here.
-        if (self.memtable.total_docs >= limits.DEFAULT_MEMTABLE_FLUSH_THRESHOLD_DOCS) {
+        if (self.flushDue()) {
             // We already hold the writer lock; use the locked variant to
             // avoid recursive acquisition (Io.RwLock is non-reentrant).
             try self.flushLocked();
         }
+    }
+
+    fn flushDue(self: *const Engine) bool {
+        const limit = if (builtin.is_test) self.test_flush_docs else limits.DEFAULT_MEMTABLE_FLUSH_THRESHOLD_DOCS;
+        return self.memtable.total_docs >= limit;
     }
 
     pub fn flush(self: *Engine) !void {
