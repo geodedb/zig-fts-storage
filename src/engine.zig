@@ -153,8 +153,8 @@ pub const Engine = struct {
     /// SEC-EXT-0402). Null = plaintext segments. Must be 32 bytes when set.
     aead_key: ?[]const u8 = null,
 
-    /// Memory and the log disagree: a logged write is not (fully) in the
-    /// memtable, or a failed one could not be cut from the log. Writes and
+    /// Memory and the log disagree: a failed write is partly in the
+    /// memtable, or could not be cut from the log. Writes and
     /// flushes are refused, so that no checkpoint covers it; the next open
     /// replays the log (SONNY-8470).
     reopen_required: bool = false,
@@ -884,6 +884,11 @@ pub const Engine = struct {
         return self.indexDocument(doc_id, terms);
     }
 
+    /// Index one document. After an error it is not in the index, unless
+    /// later writes return `ReopenRequired`: then the next open decides. An
+    /// automatic flush that fails after the write is logged, not returned;
+    /// the next write tries it again first and returns its error if it
+    /// fails again, without having written anything (SONNY-8470).
     pub fn indexDocument(self: *Engine, doc_id: u64, terms: []const TermPosting) !void {
         // Phase B2: acquire writer lock; multi-reader/single-writer guarantees
         // search-side iterators see consistent engine state for their full
@@ -905,6 +910,9 @@ pub const Engine = struct {
                 if (t.positions[i] < t.positions[i - 1]) return error.PositionsNotMonotonic;
             }
         }
+
+        // Before the claim: a flush covers every id claimed so far.
+        try self.flushBeforeWrite();
 
         // Atomic claim of the next txn_id. fetchAdd returns the pre-add value,
         // which is the one this caller owns. .monotonic is sufficient: the
@@ -989,7 +997,10 @@ pub const Engine = struct {
         // tolerated (WAL replay only applies records bracketed by a
         // matching COMMIT, so a gap in the txn_id sequence is harmless).
         {
-            errdefer self.reopen_required = true;
+            errdefer {
+                self.rollbackWal(wal_start);
+                self.reopen_required = true;
+            }
             for (terms) |t| {
                 try self.memtable.addPosting(t.term, doc_id, t.positions);
             }
@@ -998,11 +1009,7 @@ pub const Engine = struct {
         // Auto-flush so memtable memory is bounded regardless of caller
         // behavior (SEC-EXT-0702). The threshold is currently a compile-time
         // constant; configurable per-engine threshold is deferred.
-        if (self.flushDue()) {
-            // We already hold the writer lock; use the locked variant to
-            // avoid recursive acquisition (Io.RwLock is non-reentrant).
-            try self.flushLocked();
-        }
+        self.flushAfterWrite();
     }
 
     /// Index a batch of (doc_id, terms) pairs with a single trailing fsync.
@@ -1021,7 +1028,8 @@ pub const Engine = struct {
     /// before the final `sync()` returns means none of the records in the
     /// batch are durable; after `sync()` returns, all of them are. The
     /// memtable is mutated only after `sync()` succeeds, so a sync failure
-    /// leaves the engine state unchanged.
+    /// leaves the engine state unchanged. Errors and automatic flushes as in
+    /// `indexDocument`, for the batch as a whole.
     pub fn indexDocumentBatch(self: *Engine, docs: []const DocBatch) !void {
         self.assertOwnedByCurrentThread();
         self.rw_lock.lockUncancelable(self.io);
@@ -1043,6 +1051,8 @@ pub const Engine = struct {
                 }
             }
         }
+
+        try self.flushBeforeWrite();
 
         // Reuse one payload buffer across the whole batch. Estimate
         // upper-bound capacity to avoid repeated reallocation on append.
@@ -1112,7 +1122,10 @@ pub const Engine = struct {
         // failures here cannot diverge replay from on-disk state because
         // every doc's COMMIT was already written and synced.
         {
-            errdefer self.reopen_required = true;
+            errdefer {
+                self.rollbackWal(wal_start);
+                self.reopen_required = true;
+            }
             for (docs) |d| {
                 for (d.terms) |t| {
                     try self.memtable.addPosting(t.term, d.doc_id, t.positions);
@@ -1124,11 +1137,7 @@ pub const Engine = struct {
         // threshold (SEC-EXT-0702). Single check at the end of the batch
         // matches the prior per-doc check semantics for any reasonable
         // batch size.
-        if (self.flushDue()) {
-            // We already hold the writer lock; use the locked variant to
-            // avoid recursive acquisition (Io.RwLock is non-reentrant).
-            try self.flushLocked();
-        }
+        self.flushAfterWrite();
     }
 
     /// Take a write that failed out of the log. Its records would otherwise
@@ -1147,11 +1156,14 @@ pub const Engine = struct {
         try self.wal_writer.rollback(0);
     }
 
+    /// Delete a document. Errors and a flush that is due as in
+    /// `indexDocument`.
     pub fn deleteDocument(self: *Engine, doc_id: u64) !void {
         self.assertOwnedByCurrentThread();
         self.rw_lock.lockUncancelable(self.io);
         defer self.rw_lock.unlock(self.io);
         if (self.reopen_required) return error.ReopenRequired;
+        try self.flushBeforeWrite();
         // Atomic claim (Phase B1).
         const txn_id = self.next_txn_id.fetchAdd(1, .monotonic);
 
@@ -1160,7 +1172,6 @@ pub const Engine = struct {
         try self.memtable.tombstones.ensureUnusedCapacity(self.allocator, 1);
         try self.all_tombstones.ensureUnusedCapacity(self.allocator, 1);
         const wal_start = self.wal_writer.offset;
-        errdefer self.rollbackWal(wal_start);
 
         const rec = wal.WalRecord{
             .record_type = .delete_doc,
@@ -1176,29 +1187,26 @@ pub const Engine = struct {
             .doc_id = 0,
             .payload = "",
         };
-        try self.wal_writer.append(begin_rec);
-        try self.wal_writer.append(rec);
         const commit_rec = wal.WalRecord{
             .record_type = .commit,
             .txn_id = txn_id,
             .doc_id = 0,
             .payload = "",
         };
-        try self.wal_writer.append(commit_rec);
-        try self.wal_writer.sync();
+        {
+            // Only up to the sync: from there on the delete stands.
+            errdefer self.rollbackWal(wal_start);
+            try self.wal_writer.append(begin_rec);
+            try self.wal_writer.append(rec);
+            try self.wal_writer.append(commit_rec);
+            try self.wal_writer.sync();
+        }
         self.memtable.tombstones.putAssumeCapacity(doc_id, {});
         // Mirror into the engine-wide aggregated set so isDeleted is O(1)
         // (PERF-0006, WRK-031).
         self.all_tombstones.putAssumeCapacity(doc_id, {});
-
-        // Symmetrical auto-flush check (SEC-EXT-0702). Deletes alone won't
-        // bump total_docs but a delete that follows a burst of indexing may
-        // push us over the threshold here.
-        if (self.flushDue()) {
-            // We already hold the writer lock; use the locked variant to
-            // avoid recursive acquisition (Io.RwLock is non-reentrant).
-            try self.flushLocked();
-        }
+        // No automatic flush here: a delete adds no document to the memtable,
+        // so one that is due already ran at the top (SEC-EXT-0702).
     }
 
     fn flushDue(self: *const Engine) bool {
@@ -1206,6 +1214,26 @@ pub const Engine = struct {
         return self.memtable.total_docs >= limit;
     }
 
+    /// The automatic flush after a write. The write is durable and applied,
+    /// so it succeeds even if this fails. The memtable then stays full,
+    /// which makes the next write flush first (SONNY-8470).
+    fn flushAfterWrite(self: *Engine) void {
+        if (!self.flushDue()) return;
+        // The writer lock is held; Io.RwLock is non-reentrant.
+        self.flushLocked() catch |err| {
+            std.log.warn("fts-storage: automatic flush failed ({s}); the next write tries it again first", .{@errorName(err)});
+        };
+    }
+
+    /// Repeat an automatic flush that failed, before anything of the next
+    /// write is logged: its error means that this write did not happen, and
+    /// the memtable stays bounded (SONNY-8470).
+    fn flushBeforeWrite(self: *Engine) !void {
+        if (self.flushDue()) try self.flushLocked();
+    }
+
+    /// Write the memtable to a segment now. Returns its own error; nothing
+    /// is lost then, and it can be called again.
     pub fn flush(self: *Engine) !void {
         self.assertOwnedByCurrentThread();
         self.rw_lock.lockUncancelable(self.io);
