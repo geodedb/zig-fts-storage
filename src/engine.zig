@@ -152,6 +152,12 @@ pub const Engine = struct {
     /// SEC-EXT-0402). Null = plaintext segments. Must be 32 bytes when set.
     aead_key: ?[]const u8 = null,
 
+    /// Memory and the log disagree: a logged write is not (fully) in the
+    /// memtable, or a failed one could not be cut from the log. Writes and
+    /// flushes are refused, so that no checkpoint covers it; the next open
+    /// replays the log (SONNY-8470).
+    reopen_required: bool = false,
+
     /// Thread that owns this Engine instance. Captured in `init`; every
     /// mutating method asserts the caller is on the same thread in debug
     /// builds (SEC-EXT-0701). The Engine is single-threaded by contract —
@@ -247,6 +253,7 @@ pub const Engine = struct {
         engine.rw_lock = std.Io.RwLock.init;
         engine.pending_flush = null;
         engine.pending_flush_err = null;
+        engine.reopen_required = false;
 
         // Ensure subdirectories exist. Dir mode 0o700 (owner-only) keeps the
         // WAL and segment data unreadable to other local users on POSIX
@@ -263,6 +270,7 @@ pub const Engine = struct {
         errdefer engine.wal_dir.close(io);
         engine.seg_dir = try base_dir.openDir(io, "segments", .{});
         errdefer engine.seg_dir.close(io);
+        try utils.syncDir(io, base_dir);
 
         // Load Manifest A/B. Distinguish between "absent" (FileNotFound) and
         // "corrupt" (any other deserialize failure). The A/B rotation is
@@ -270,8 +278,11 @@ pub const Engine = struct {
         // back to the still-valid copy. Only if BOTH are corrupt do we fail
         // closed, since silently starting fresh would drop every previously
         // flushed segment (WRK-023, GAP-0028, SEC-EXT-0304).
-        const res_a = loadManifestResult(io, allocator, base_dir, "manifest.a", config.hmac_key);
-        const res_b = loadManifestResult(io, allocator, base_dir, "manifest.b", config.hmac_key);
+        const res_a = try loadManifestResult(io, allocator, base_dir, "manifest.a", config.hmac_key);
+        const res_b = loadManifestResult(io, allocator, base_dir, "manifest.b", config.hmac_key) catch |err| {
+            freeManifestResultIfOk(allocator, res_a);
+            return err;
+        };
 
         // HMAC mismatch on EITHER slot is treated as fail-loud: a tampered or
         // wrong-key manifest must not be silently masked by falling back to
@@ -312,6 +323,18 @@ pub const Engine = struct {
         }
         errdefer engine.current_manifest.deinit(allocator);
 
+        // Whether the damaged slot was the older one is not known, but the
+        // state after the one that is left wrote segment counter + 1: if
+        // that exists, opening would silently drop it (its log records are
+        // gone) and the next flush would overwrite it (SONNY-8470).
+        if (res_a == .corrupt or res_b == .corrupt) {
+            var name_buf: [32]u8 = undefined;
+            const newer = std.fmt.bufPrint(&name_buf, "seg_{d}", .{engine.current_manifest.counter +| 1}) catch unreachable;
+            if (engine.seg_dir.access(io, newer, .{})) |_| {
+                return error.ManifestCorrupt;
+            } else |err| if (err != error.FileNotFound) return err;
+        }
+
         // Deinit whichever manifest was not selected
         if (man_a) |m| {
             if (m.counter != engine.current_manifest.counter) {
@@ -350,7 +373,7 @@ pub const Engine = struct {
         // catch wrong-key tampering), so quarantine is safe.
         try engine.segments.ensureTotalCapacity(allocator, engine.current_manifest.segments.items.len);
         for (engine.current_manifest.segments.items) |seg_entry| {
-            const seg_reader = segment.SegmentReader.initWithAead(
+            var seg_reader = segment.SegmentReader.initWithAead(
                 io,
                 allocator,
                 engine.seg_dir,
@@ -377,6 +400,24 @@ pub const Engine = struct {
                 // the pre-quarantine fail-loud behavior so the caller sees
                 // the original error.
                 if (config.aead_key == null) return err;
+
+                // Only what the files hold can be damage. Out of memory or
+                // of file handles, or an I/O error, says nothing about them
+                // (SONNY-8470).
+                switch (err) {
+                    error.InvalidData,
+                    error.Incomplete,
+                    error.ChecksumMismatch,
+                    error.TermCountTooLarge,
+                    error.TombstoneCountTooLarge,
+                    error.NormCountTooLarge,
+                    error.PostingsTooLarge,
+                    error.AuthenticationFailed,
+                    error.CiphertextTooShort,
+                    error.FileNotFound,
+                    => {},
+                    else => return err,
+                }
 
                 var name_buf: [40]u8 = undefined;
                 const old_name = std.fmt.bufPrint(&name_buf, "seg_{d}", .{seg_entry.id}) catch {
@@ -407,6 +448,12 @@ pub const Engine = struct {
                 );
                 continue;
             };
+            // The file is only written when there are some: without it their
+            // documents would be back (SONNY-8470).
+            if (seg_entry.tombstone_count > 0 and seg_reader.tombstones.count() == 0) {
+                seg_reader.deinit();
+                return error.InvalidData;
+            }
             engine.segments.appendAssumeCapacity(seg_reader);
         }
 
@@ -467,6 +514,9 @@ pub const Engine = struct {
             allocator,
             config.hmac_key,
         );
+        // The log may be new: what is written to it is only durable if its
+        // name is (SONNY-8470).
+        try utils.syncDir(io, engine.wal_dir);
 
         return engine;
     }
@@ -578,7 +628,7 @@ pub const Engine = struct {
         dir: std.Io.Dir,
         path: []const u8,
         hmac_key: ?[]const u8,
-    ) ManifestLoadResult {
+    ) !ManifestLoadResult {
         if (loadManifest(io, allocator, dir, path, hmac_key)) |m| {
             return .{ .ok = m };
         } else |err| switch (err) {
@@ -590,12 +640,17 @@ pub const Engine = struct {
             // Treat any parse / validation failure as "this slot is
             // unusable". The caller only fails closed when *both* slots
             // are unusable; one corrupt slot still allows recovery from
-            // the other (WRK-023). Lumping IO / OOM in here is acceptable
-            // because the alternative — propagating those errors — would
-            // surface a fail-closed even when the other slot is healthy,
-            // which is exactly the silent-data-loss regression A/B
-            // rotation exists to prevent.
-            else => return .corrupt,
+            // the other (WRK-023).
+            error.InvalidData,
+            error.InvalidMagic,
+            error.ChecksumMismatch,
+            error.ManifestTooLarge,
+            error.SegmentCountTooLarge,
+            => return .corrupt,
+            // Out of memory or an I/O error is no damage: falling back would
+            // open the state before the last flush, whose log records are
+            // gone (SONNY-8470).
+            else => return err,
         }
     }
 
@@ -680,7 +735,14 @@ pub const Engine = struct {
                 // truncation preserves nothing bogus — rather than skipping
                 // it like the InvalidData (unknown record type) arm below.
                 error.PayloadTooLarge,
-                => break,
+                => {
+                    // Cutting here would drop acknowledged writes (SONNY-8470).
+                    if (try reader.laterWriteFollows(@max(max_seen_txn, reader.max_skipped_txn))) {
+                        std.log.warn("fts-storage: the log is damaged at byte {d} ({s}) and a later write follows; it was not modified", .{ reader.consumed, @errorName(err) });
+                        return error.WalCorrupted;
+                    }
+                    break;
+                },
                 error.InvalidData => continue,
                 else => return err,
             };
@@ -826,6 +888,7 @@ pub const Engine = struct {
         self.assertOwnedByCurrentThread();
         self.rw_lock.lockUncancelable(self.io);
         defer self.rw_lock.unlock(self.io);
+        if (self.reopen_required) return error.ReopenRequired;
         // Validate inputs at the API boundary before any side effects
         // (SEC-EXT-0101, 0102, 0103, 0104, 0105, 0107, 0205, 0208).
         for (terms) |t| {
@@ -894,22 +957,24 @@ pub const Engine = struct {
         // only if it observes the matching COMMIT, so a crash between BEGIN
         // and COMMIT leaves no partial state on recovery. fsync once at the
         // end of the bracket — that is the durability boundary.
-        const begin_rec = wal.WalRecord{
-            .record_type = .begin,
-            .txn_id = txn_id,
-            .doc_id = 0,
-            .payload = "",
-        };
-        try self.wal_writer.append(begin_rec);
-        try self.wal_writer.append(rec);
-        const commit_rec = wal.WalRecord{
-            .record_type = .commit,
-            .txn_id = txn_id,
-            .doc_id = 0,
-            .payload = "",
-        };
-        try self.wal_writer.append(commit_rec);
-        try self.wal_writer.sync();
+        const wal_start = self.wal_writer.offset;
+        {
+            errdefer self.rollbackWal(wal_start);
+            try self.wal_writer.append(.{
+                .record_type = .begin,
+                .txn_id = txn_id,
+                .doc_id = 0,
+                .payload = "",
+            });
+            try self.wal_writer.append(rec);
+            try self.wal_writer.append(.{
+                .record_type = .commit,
+                .txn_id = txn_id,
+                .doc_id = 0,
+                .payload = "",
+            });
+            try self.wal_writer.sync();
+        }
 
         // Only mutate memtable after WAL is durable. Note the txn_id was
         // already atomically claimed at the top of this function via
@@ -918,8 +983,11 @@ pub const Engine = struct {
         // fetchAdd and the memtable mutation skips a txn id — this is
         // tolerated (WAL replay only applies records bracketed by a
         // matching COMMIT, so a gap in the txn_id sequence is harmless).
-        for (terms) |t| {
-            try self.memtable.addPosting(t.term, doc_id, t.positions);
+        {
+            errdefer self.reopen_required = true;
+            for (terms) |t| {
+                try self.memtable.addPosting(t.term, doc_id, t.positions);
+            }
         }
 
         // Auto-flush so memtable memory is bounded regardless of caller
@@ -941,8 +1009,9 @@ pub const Engine = struct {
     /// lifting the ceiling to roughly (batch_size * single-doc-throughput)
     /// up to the disk's IO queue depth.
     ///
-    /// Each `DocBatch` entry receives the same BEGIN / payload / COMMIT
-    /// bracketing as a single `indexDocument` call, so replay's
+    /// Each `DocBatch` entry gets its own transaction id and COMMIT, but only
+    /// the first a BEGIN: one BEGIN per sync is what tells an interrupted
+    /// write from later damage (`WalReader.laterWriteFollows`). Replay's
     /// "apply only if matching COMMIT observed" rule is preserved. A crash
     /// before the final `sync()` returns means none of the records in the
     /// batch are durable; after `sync()` returns, all of them are. The
@@ -953,6 +1022,7 @@ pub const Engine = struct {
         self.rw_lock.lockUncancelable(self.io);
         defer self.rw_lock.unlock(self.io);
         if (docs.len == 0) return;
+        if (self.reopen_required) return error.ReopenRequired;
 
         // Validate every doc's inputs up-front so a malformed entry deep in
         // the batch does not leave a partial WAL prefix on disk before the
@@ -985,7 +1055,10 @@ pub const Engine = struct {
         // We claim ids in a tight loop up front so the WAL is densely
         // packed with the batch's records.
         var num_buf: [4]u8 = undefined;
-        for (docs) |d| {
+        const wal_start = self.wal_writer.offset;
+        var logged = false;
+        errdefer if (!logged) self.rollbackWal(wal_start);
+        for (docs, 0..) |d, i| {
             const txn_id = self.next_txn_id.fetchAdd(1, .monotonic);
 
             payload_list.clearRetainingCapacity();
@@ -1006,7 +1079,7 @@ pub const Engine = struct {
                 }
             }
 
-            try self.wal_writer.append(.{
+            if (i == 0) try self.wal_writer.append(.{
                 .record_type = .begin,
                 .txn_id = txn_id,
                 .doc_id = 0,
@@ -1028,13 +1101,17 @@ pub const Engine = struct {
 
         // ONE fsync covering the whole batch — the entire performance win.
         try self.wal_writer.sync();
+        logged = true;
 
         // Now mutate the memtable for every doc. WAL is already durable;
         // failures here cannot diverge replay from on-disk state because
         // every doc's COMMIT was already written and synced.
-        for (docs) |d| {
-            for (d.terms) |t| {
-                try self.memtable.addPosting(t.term, d.doc_id, t.positions);
+        {
+            errdefer self.reopen_required = true;
+            for (docs) |d| {
+                for (d.terms) |t| {
+                    try self.memtable.addPosting(t.term, d.doc_id, t.positions);
+                }
             }
         }
 
@@ -1049,18 +1126,36 @@ pub const Engine = struct {
         }
     }
 
+    /// Take a write that failed out of the log. Its records would otherwise
+    /// be replayed although the caller was told it failed, and after a
+    /// failed sync those behind them might not be reachable (SONNY-8470).
+    fn rollbackWal(self: *Engine, offset: u64) void {
+        self.wal_writer.rollback(offset) catch {
+            self.reopen_required = true;
+        };
+    }
+
+    /// Empty the log after a flush, once the manifest that covers it cannot
+    /// be lost any more.
+    fn resetWal(self: *Engine) !void {
+        try utils.syncDir(self.io, self.dir);
+        try self.wal_writer.rollback(0);
+    }
+
     pub fn deleteDocument(self: *Engine, doc_id: u64) !void {
         self.assertOwnedByCurrentThread();
         self.rw_lock.lockUncancelable(self.io);
         defer self.rw_lock.unlock(self.io);
+        if (self.reopen_required) return error.ReopenRequired;
         // Atomic claim (Phase B1).
         const txn_id = self.next_txn_id.fetchAdd(1, .monotonic);
 
-        try self.memtable.addTombstone(doc_id);
-        // Mirror into the engine-wide aggregated set so isDeleted is O(1)
-        // (PERF-0006, WRK-031). Safe to keep the memtable entry on a later
-        // error since a stale tombstone is a no-op when the doc is absent.
-        try self.all_tombstones.put(self.allocator, doc_id, {});
+        // Room first, so that nothing can fail once the delete is logged; it
+        // takes effect only then (SONNY-8470).
+        try self.memtable.tombstones.ensureUnusedCapacity(self.allocator, 1);
+        try self.all_tombstones.ensureUnusedCapacity(self.allocator, 1);
+        const wal_start = self.wal_writer.offset;
+        errdefer self.rollbackWal(wal_start);
 
         const rec = wal.WalRecord{
             .record_type = .delete_doc,
@@ -1086,6 +1181,10 @@ pub const Engine = struct {
         };
         try self.wal_writer.append(commit_rec);
         try self.wal_writer.sync();
+        self.memtable.tombstones.putAssumeCapacity(doc_id, {});
+        // Mirror into the engine-wide aggregated set so isDeleted is O(1)
+        // (PERF-0006, WRK-031).
+        self.all_tombstones.putAssumeCapacity(doc_id, {});
 
         // Symmetrical auto-flush check (SEC-EXT-0702). Deletes alone won't
         // bump total_docs but a delete that follows a burst of indexing may
@@ -1110,6 +1209,7 @@ pub const Engine = struct {
     /// MUST hold the writer lock; callers that don't go through `flush()`
     /// instead.
     fn flushLocked(self: *Engine) !void {
+        if (self.reopen_required) return error.ReopenRequired;
         if (self.memtable.dictionary.count() == 0 and self.memtable.tombstones.count() == 0) return;
 
         const next_segment_id = self.current_manifest.counter + 1;
@@ -1147,10 +1247,25 @@ pub const Engine = struct {
             .segment_id = next_segment_id,
             .aead_key = self.aead_key,
         };
-        try writer.writeMemtable(&self.memtable);
         errdefer if (!phase2_done) {
             self.seg_dir.deleteTree(self.io, seg_name) catch {};
         };
+        try writer.writeMemtable(&self.memtable);
+
+        // Open it and make all the room PHASE 3 needs now: once the manifest
+        // names the segment, nothing may fail that would leave its documents
+        // in the memtable as well (SONNY-8470).
+        var seg_reader = try segment.SegmentReader.initWithAead(
+            self.io,
+            self.allocator,
+            self.seg_dir,
+            next_segment_id,
+            self.aead_key,
+        );
+        errdefer if (!phase2_done) seg_reader.deinit();
+        try self.segments.ensureUnusedCapacity(self.allocator, 1);
+        try self.all_norms.ensureUnusedCapacity(self.allocator, seg_reader.norms.count());
+        if (self.current_manifest.segments.items.len >= limits.MAX_SEGMENTS_PER_MANIFEST) return error.SegmentCountTooLarge;
 
         // Add to manifest. created_lsn carries the last txn that contributed
         // to this segment so downstream consumers can order segments by
@@ -1223,43 +1338,24 @@ pub const Engine = struct {
         );
         phase2_done = true;
 
-        // PHASE 3: best-effort cleanup of staging state. WAL truncation and
-        // SegmentReader open can still fail (e.g. ENOSPC, EMFILE) but the
-        // durable storage is consistent — the in-memory layer just becomes
-        // temporarily stale and the next operation will hit the same error.
+        // PHASE 3: nothing here may fail.
         //
         // Truncate WAL. The records it contained are now redundant with the
-        // segment + manifest pair.
-        self.wal_writer.deinit();
-        self.wal_file.close(self.io);
-        self.wal_file = try self.wal_dir.createFile(self.io, "fts.wal", .{
-            .read = true,
-            .truncate = true,
-            .permissions = utils.fileMode(0o600),
-        });
-        self.wal_writer = try wal.WalWriter.initWithHmac(
-            self.io,
-            self.wal_file,
-            self.allocator,
-            self.hmac_key,
-        );
+        // segment + manifest pair; if they stay, replay skips them because
+        // of the manifest's checkpoint.
+        self.resetWal() catch |err| {
+            std.log.warn("fts-storage: log not truncated after a flush ({s})", .{@errorName(err)});
+        };
 
-        // Open SegmentReader and add to segments list.
-        const seg_reader = try segment.SegmentReader.initWithAead(
-            self.io,
-            self.allocator,
-            self.seg_dir,
-            next_segment_id,
-            self.aead_key,
-        );
-        try self.segments.append(self.allocator, seg_reader);
+        self.segments.appendAssumeCapacity(seg_reader);
 
         // Fold the new segment's norms into the engine-wide aggregated map.
         // First-write-wins (`getOrPutValue`) preserves the historical
         // break-on-first-match semantics from the per-segment scan loop.
-        var n_it = self.segments.items[self.segments.items.len - 1].norms.iterator();
+        var n_it = seg_reader.norms.iterator();
         while (n_it.next()) |entry| {
-            _ = try self.all_norms.getOrPutValue(self.allocator, entry.key_ptr.*, entry.value_ptr.*);
+            const gop = self.all_norms.getOrPutAssumeCapacity(entry.key_ptr.*);
+            if (!gop.found_existing) gop.value_ptr.* = entry.value_ptr.*;
         }
 
         // Clear memtable.
@@ -1363,7 +1459,28 @@ pub const Engine = struct {
             .segment_id = new_segment_id,
             .aead_key = self.aead_key,
         };
+        // As in `flushLocked`: all that can fail comes before the manifest.
+        var committed = false;
+        var new_name_buf: [32]u8 = undefined;
+        const new_name = std.fmt.bufPrint(&new_name_buf, "seg_{d}", .{new_segment_id}) catch unreachable;
+        errdefer if (!committed) {
+            self.seg_dir.deleteTree(self.io, new_name) catch {};
+        };
         try writer.writeMemtable(&merged_mt);
+        var new_reader = try segment.SegmentReader.initWithAead(
+            self.io,
+            self.allocator,
+            self.seg_dir,
+            new_segment_id,
+            self.aead_key,
+        );
+        errdefer if (!committed) new_reader.deinit();
+        var new_norms = try new_reader.norms.clone(self.allocator);
+        errdefer if (!committed) new_norms.deinit(self.allocator);
+        // Deletes that are still in the memtable go on applying: their
+        // documents may be there as well (SONNY-8470).
+        var new_tombstones = try self.memtable.tombstones.clone(self.allocator);
+        errdefer if (!committed) new_tombstones.deinit(self.allocator);
 
         // Snapshot old segment ids so we can delete their on-disk directories
         // after the manifest swap commits.
@@ -1372,8 +1489,10 @@ pub const Engine = struct {
         for (self.current_manifest.segments.items, 0..) |s, i| old_segments_to_delete[i] = s.id;
 
         // Replace the manifest's segment list with just the merged entry.
-        self.current_manifest.segments.clearRetainingCapacity();
-        try self.current_manifest.segments.append(self.allocator, .{
+        var next_manifest = self.current_manifest;
+        next_manifest.segments = .empty;
+        errdefer if (!committed) next_manifest.segments.deinit(self.allocator);
+        try next_manifest.segments.append(self.allocator, .{
             .id = new_segment_id,
             .doc_count = merged_mt.total_docs,
             .tombstone_count = 0,
@@ -1395,56 +1514,50 @@ pub const Engine = struct {
             }
             break :blk sum;
         };
-        self.current_manifest.total_docs = merged_mt.total_docs;
-        self.current_manifest.avg_doc_len = if (merged_mt.total_docs > 0)
+        next_manifest.total_docs = merged_mt.total_docs;
+        next_manifest.avg_doc_len = if (merged_mt.total_docs > 0)
             std.math.cast(u32, @divTrunc(merged_token_len, merged_mt.total_docs)) orelse std.math.maxInt(u32)
         else
             0;
-        self.current_manifest.counter += 1;
-        const man_file = if (self.current_manifest.counter % 2 == 0) "manifest.a" else "manifest.b";
-        try self.current_manifest.writeToFileWithHmac(
+        next_manifest.counter += 1;
+        const man_file = if (next_manifest.counter % 2 == 0) "manifest.a" else "manifest.b";
+        try next_manifest.writeToFileWithHmac(
             self.io,
             self.dir,
             man_file,
             self.allocator,
             self.hmac_key,
         );
+        committed = true;
+        self.current_manifest.deinit(self.allocator);
+        self.current_manifest = next_manifest;
 
-        // Close old SegmentReaders, open the new merged one.
+        // Close old SegmentReaders; there is room for the new one.
         for (self.segments.items) |*sr| sr.deinit();
         self.segments.clearRetainingCapacity();
-        const new_reader = try segment.SegmentReader.initWithAead(
-            self.io,
-            self.allocator,
-            self.seg_dir,
-            new_segment_id,
-            self.aead_key,
-        );
-        try self.segments.append(self.allocator, new_reader);
+        self.segments.appendAssumeCapacity(new_reader);
 
         // Delete old segment directories. Best-effort: failure to delete a
         // stale directory does not invalidate the merged segment, it just
         // leaks disk space until the next process boot can clean up.
-        for (old_segments_to_delete) |sid| {
+        // They stay if the new manifest could still be lost.
+        const durable = if (utils.syncDir(self.io, self.dir)) |_| true else |_| false;
+        if (durable) for (old_segments_to_delete) |sid| {
             var name_buf: [32]u8 = undefined;
             const seg_name = std.fmt.bufPrint(&name_buf, "seg_{d}", .{sid}) catch continue;
             self.seg_dir.deleteTree(self.io, seg_name) catch {};
-        }
+        };
 
         // Aggregated tombstones are now baked into the merged segment by
-        // exclusion, so drop them.
+        // exclusion, so only the memtable's are left.
         self.all_tombstones.deinit(self.allocator);
-        self.all_tombstones = .empty;
+        self.all_tombstones = new_tombstones;
 
-        // Rebuild the aggregated norms map from the merged segment. The
+        // The aggregated norms map is that of the merged segment. The
         // historical first-segment-wins semantics is trivially preserved
         // because there is only one segment left after compact.
         self.all_norms.deinit(self.allocator);
-        self.all_norms = .empty;
-        var n_it = self.segments.items[0].norms.iterator();
-        while (n_it.next()) |entry| {
-            try self.all_norms.put(self.allocator, entry.key_ptr.*, entry.value_ptr.*);
-        }
+        self.all_norms = new_norms;
     }
 };
 

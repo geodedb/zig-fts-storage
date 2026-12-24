@@ -15,6 +15,22 @@ full-text search, written in pure Zig.
 - [Performance Gaps](PERF_GAP_ANALYSIS.md)
 - [Resolved Gaps](GAP_ANALYSIS_RESOLVED.md)
 
+## When the engine refuses to go on
+
+| Error | Meaning | What to do |
+|---|---|---|
+| `ReopenRequired` (any write, flush, compact) | An earlier write failed in a way that only a reopen puts right. Searches keep working | Check the disk, `deinit`, `init` again |
+| `ManifestCorrupt` (open) | Both manifests are damaged, or the newest one is and the other lacks the last flush | Rebuild the index |
+| `WalCorrupted` (open) | A damaged log record with a later write after it; the log was not changed | Rebuild the index |
+| `ChecksumMismatch` (open, search, compact) | A segment file is damaged | Rebuild the index |
+
+To rebuild, move the index directory away, open an engine on a new, empty one
+and index every document again from its source. No option opens an index past
+the damage: searches would silently miss documents.
+
+An interrupted write at the end of the log is not damage. It is cut off when
+the engine opens.
+
 ## Quick Links
 
 - [Installation](../README.md#installation)

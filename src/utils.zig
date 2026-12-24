@@ -247,6 +247,17 @@ pub fn aeadDecrypt(
     return out;
 }
 
+/// fsync directory `dir`: files created in it or renamed into it are only
+/// durable afterwards. Not available on Windows, where NTFS journals names.
+pub fn syncDir(io: std.Io, dir: std.Io.Dir) !void {
+    if (builtin.os.tag == .windows) return;
+    // The handle may be an O_PATH one, which cannot be synced.
+    var d = try dir.openDir(io, ".", .{ .iterate = true });
+    defer d.close(io);
+    const f = std.Io.File{ .handle = d.handle, .flags = .{ .nonblocking = false } };
+    try f.sync(io);
+}
+
 /// Performs an atomic file swap by writing to a temp file, fsyncing, and renaming.
 ///
 /// Hardening (QUAL-0010, PERF-0013, SEC-EXT-0303):
@@ -255,21 +266,15 @@ pub fn aeadDecrypt(
 /// - Tmp is created with `O_EXCL` (`exclusive = true`) so we never clobber
 ///   an existing file we don't own.
 /// - `errdefer` removes the tmp on any failure before rename completes.
-/// - Rename is the durability point; we do not attempt a parent-dir fsync
-///   because `std.Io.Dir` does not expose one in Zig 0.16.
+/// - Rename is the commit point; the caller syncs the directory after it.
 ///
 /// Cross-platform semantics (QUAL-0028):
 /// - **Linux / macOS / other POSIX:** `rename(2)` is atomic with respect to
 ///   readers — concurrent opens see either the old file or the new one,
 ///   never a partial write. Crash recovery: after fsync of the tmp, the
 ///   rename either lands or it doesn't; in both cases the on-disk state is
-///   consistent. The lack of a parent-dir fsync means a crash *immediately*
-///   after the rename returns can lose the rename itself on some
-///   filesystems (ext4 default `data=ordered` mostly mitigates this; XFS
-///   needs an explicit dirsync). Acceptable for v0.1 because manifest replay
-///   is idempotent and (GSP-7) segment file DATA is fsynced before any
-///   manifest references it — the remaining exposure is the directory
-///   entry itself, not file contents.
+///   consistent. The caller syncs the directory (`syncDir`) before it drops
+///   the WAL records a new manifest covers.
 /// - **Windows:** `MoveFileExW` / `ReplaceFileW` semantics. `std.Io.Dir.rename`
 ///   maps onto Win32 atomic replace where supported (NTFS, ReFS), which is
 ///   atomic w.r.t. other processes that open with `FILE_SHARE_*` flags.
