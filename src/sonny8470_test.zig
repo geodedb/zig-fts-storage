@@ -55,6 +55,149 @@ const ReadOnlyWal = struct {
     }
 };
 
+/// Makes every flush fail, until restored: its directory is gone.
+const NoSegmentDir = struct {
+    good: std.Io.Dir,
+
+    fn install(eng: *Engine, dir: std.Io.Dir) !NoSegmentDir {
+        try dir.createDir(io, "gone", .default_dir);
+        const gone = try dir.openDir(io, "gone", .{});
+        try dir.deleteDir(io, "gone");
+        const good = eng.seg_dir;
+        eng.seg_dir = gone;
+        return .{ .good = good };
+    }
+
+    fn restore(self: NoSegmentDir, eng: *Engine) void {
+        eng.seg_dir.close(io);
+        eng.seg_dir = self.good;
+    }
+};
+
+test "SONNY-8470: a delete is in memory and in the log what it returned, also when the automatic flush fails" {
+    for ([_]bool{ false, true }) |recovers| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var left: usize = 1;
+        {
+            const eng = try Engine.init(io, alloc, tmp.dir);
+            defer eng.deinit();
+            try eng.indexDocument(1, &doc("t"));
+            try eng.indexDocument(2, &doc("t"));
+            eng.test_flush_docs = 2;
+            const no_dir = try NoSegmentDir.install(eng, tmp.dir);
+            {
+                defer no_dir.restore(eng);
+                if (eng.deleteDocument(1)) |_| {
+                    left = 0;
+                } else |_| {}
+                try testing.expectEqual(left, try hits(eng, "t", 1));
+            }
+            if (recovers) {
+                try eng.deleteDocument(1);
+                left = 0;
+                try testing.expectEqual(left, try hits(eng, "t", 1));
+            }
+        }
+        const eng = try Engine.init(io, alloc, tmp.dir);
+        defer eng.deinit();
+        try testing.expectEqual(left, try hits(eng, "t", 1));
+        try testing.expectEqual(@as(usize, 1), try hits(eng, "t", 2));
+    }
+}
+
+test "SONNY-8470: a logged delete stays when the flush after it fails" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    {
+        const eng = try Engine.init(io, alloc, tmp.dir);
+        defer eng.deinit();
+        try eng.indexDocument(1, &doc("t"));
+        try eng.indexDocument(2, &doc("t"));
+        try eng.deleteDocument(1);
+        const no_dir = try NoSegmentDir.install(eng, tmp.dir);
+        defer no_dir.restore(eng);
+        eng.test_flush_docs = 2;
+        try testing.expect(std.meta.isError(eng.flush()));
+        try testing.expect(std.meta.isError(eng.indexDocument(3, &doc("t"))));
+    }
+    const eng = try Engine.init(io, alloc, tmp.dir);
+    defer eng.deinit();
+    try testing.expectEqual(@as(usize, 0), try hits(eng, "t", 1));
+    try testing.expectEqual(@as(usize, 1), try hits(eng, "t", 2));
+}
+
+test "SONNY-8470: a write succeeds when the automatic flush after it fails, and the next one waits for the flush" {
+    for ([_]bool{ false, true }) |batch| for ([_]bool{ false, true }) |recovers| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        {
+            const eng = try Engine.init(io, alloc, tmp.dir);
+            defer eng.deinit();
+            eng.test_flush_docs = 2;
+            if (!batch) try eng.indexDocument(1, &doc("t"));
+            const no_dir = try NoSegmentDir.install(eng, tmp.dir);
+            {
+                defer no_dir.restore(eng);
+                if (batch) {
+                    try eng.indexDocumentBatch(&.{ .{ .doc_id = 1, .terms = &doc("t") }, .{ .doc_id = 2, .terms = &doc("t") } });
+                } else {
+                    try eng.indexDocument(2, &doc("t"));
+                }
+                const logged = eng.wal_writer.offset;
+                for (0..2) |_| {
+                    try testing.expect(std.meta.isError(eng.indexDocument(3, &doc("t"))));
+                    try testing.expect(std.meta.isError(eng.indexDocumentBatch(&.{.{ .doc_id = 3, .terms = &doc("t") }})));
+                    try testing.expect(std.meta.isError(eng.deleteDocument(1)));
+                    try testing.expect(std.meta.isError(eng.flush()));
+                }
+                try testing.expectEqual(logged, eng.wal_writer.offset);
+                try testing.expectEqual(@as(u64, 2), eng.memtable.total_docs);
+            }
+            // The flush comes first; the write after it is only in the log.
+            if (recovers) {
+                try eng.indexDocument(3, &doc("t"));
+                try testing.expectEqual(@as(u64, 2), eng.current_manifest.total_docs);
+                try testing.expectEqual(@as(u64, 1), eng.memtable.total_docs);
+            }
+        }
+        const eng = try Engine.init(io, alloc, tmp.dir);
+        defer eng.deinit();
+        try eng.flush();
+        const docs: u64 = if (recovers) 3 else 2;
+        try testing.expectEqual(docs, eng.current_manifest.total_docs);
+        for (1..4) |id| try testing.expectEqual(@as(usize, if (id <= docs) 1 else 0), try hits(eng, "t", id));
+    };
+}
+
+test "SONNY-8470: a write that runs out of memory after it was logged is not there after a reopen" {
+    var fail_at: usize = 0;
+    while (fail_at < 100) : (fail_at += 1) {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var fa = testing.FailingAllocator.init(alloc, .{});
+        var failed = false;
+        {
+            const eng = try Engine.init(io, fa.allocator(), tmp.dir);
+            defer eng.deinit();
+            try eng.indexDocument(1, &doc("t"));
+            fa.fail_index = fa.alloc_index + fail_at;
+            eng.indexDocumentBatch(&.{ .{ .doc_id = 2, .terms = &doc("u") }, .{ .doc_id = 3, .terms = &doc("v") } }) catch {
+                failed = true;
+            };
+            fa.fail_index = std.math.maxInt(usize);
+        }
+        const eng = try Engine.init(io, alloc, tmp.dir);
+        defer eng.deinit();
+        try testing.expectEqual(@as(usize, 1), try hits(eng, "t", 1));
+        const n: usize = if (failed) 0 else 1;
+        try testing.expectEqual(n, try hits(eng, "u", 2));
+        try testing.expectEqual(n, try hits(eng, "v", 3));
+        if (!failed) break;
+    }
+    try testing.expect(fail_at > 2 and fail_at < 100);
+}
+
 test "SONNY-8470: documents indexed in any id order are flushed and read back" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
