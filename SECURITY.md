@@ -93,10 +93,10 @@ This project implements:
 - **Opt-in HMAC envelopes**: WAL + manifest tampering detection
 - **Opt-in AES-256-GCM segment encryption**: at-rest data confidentiality
 - **Single-thread debug assertion**: catches contract violations early
-- **Corrupt-segment quarantine**: bit rot on one segment does not block
-  recovery; broken segments are renamed to `seg_<id>.corrupt` and skipped
-  with a warning (SEC-EXT-0209). Only triggered when AEAD is configured,
-  to avoid mistaking "caller forgot the key" for genuine corruption.
+- **No partial index**: a segment that cannot be read or authenticated is an
+  error at open, and no file is changed. `EngineConfig.salvage` opens without
+  damaged segments, read-only, and lists them; never without one that fails
+  authentication.
 
 ## Security Best Practices
 

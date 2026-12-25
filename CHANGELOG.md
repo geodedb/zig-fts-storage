@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `indexDocumentBatch` writes one BEGIN record for the whole batch instead of one per document; the record format is unchanged and older versions read it. A damaged log record that a later write follows is now an error (`WalCorrupted`) instead of the end of the log. A batch interrupted while an older version wrote it can be refused the same way after the upgrade (SONNY-8470).
 - `indexDocument` and `indexDocumentBatch` succeed once the write is durable, also when the automatic flush after it fails. That failure is logged; the next write or delete tries the flush again before it logs anything, and returns the error if it fails again. `flush()` still returns its error directly (SONNY-8470).
 
+- A segment that cannot be opened is always an error, and no file is renamed. The new option `EngineConfig.salvage` (off by default) opens read-only without damaged or missing segments and lists them in `Engine.left_out`; it never leaves out one that fails authentication. An index in which an earlier version set segments aside (`seg_<id>.corrupt`) opens with `SegmentQuarantined`; docs/README.md says how to go back (SONNY-8470).
+
 ## [0.1.7] - 2026-12-14
 
 ### Changed

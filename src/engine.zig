@@ -71,6 +71,22 @@ pub const EngineConfig = struct {
     /// concurrency safety still comes from `rw_lock` (writers exclusive,
     /// readers shared) and, for `deinit`, the quiescence contract.
     single_writer_thread_check: bool = true,
+
+    /// Open without the segments whose files are damaged or missing, to
+    /// search what is left while the index is rebuilt. `Engine.left_out`
+    /// lists them: their documents are not found, and documents that only
+    /// they mark as deleted are found again. The engine is read-only then
+    /// (`error.SalvageReadOnly`) and leaves the segments alone. A segment
+    /// that cannot be authenticated is never left out: the key may be wrong.
+    /// Without a key, encrypted segments look damaged (SONNY-8470).
+    salvage: bool = false,
+};
+
+/// A segment that `EngineConfig.salvage` left out, and why.
+pub const LeftOutSegment = struct {
+    id: u64,
+    doc_count: u64,
+    err: anyerror,
 };
 
 pub const Engine = struct {
@@ -158,6 +174,11 @@ pub const Engine = struct {
     /// flushes are refused, so that no checkpoint covers it; the next open
     /// replays the log (SONNY-8470).
     reopen_required: bool = false,
+
+    /// `EngineConfig.salvage`: nothing may be written.
+    salvage: bool = false,
+    /// The segments that were left out. Empty unless `salvage` is set.
+    left_out: std.ArrayListUnmanaged(LeftOutSegment) = .empty,
 
     /// TEST-ONLY: documents in the memtable that start an automatic flush.
     test_flush_docs: if (builtin.is_test) u64 else void = if (builtin.is_test) limits.DEFAULT_MEMTABLE_FLUSH_THRESHOLD_DOCS else {},
@@ -258,6 +279,9 @@ pub const Engine = struct {
         engine.pending_flush = null;
         engine.pending_flush_err = null;
         engine.reopen_required = false;
+        engine.salvage = config.salvage;
+        engine.left_out = .empty;
+        errdefer engine.left_out.deinit(allocator);
         if (builtin.is_test) engine.test_flush_docs = limits.DEFAULT_MEMTABLE_FLUSH_THRESHOLD_DOCS;
 
         // Ensure subdirectories exist. Dir mode 0o700 (owner-only) keeps the
@@ -359,106 +383,19 @@ pub const Engine = struct {
         // above will tear down whatever was loaded if a later segment
         // fails to open (WRK-022).
         //
-        // SEC-EXT-0209: a single corrupt segment file must not block engine
-        // init — that would turn any storage-layer corruption (bit rot,
-        // truncated tail, partial write at crash) into a denial-of-
-        // service-on-restart. Rename the broken directory to
-        // `seg_<id>.corrupt` so an operator can inspect/recover it offline,
-        // log the failure, and proceed with the surviving segments. The
-        // manifest's segment list is not mutated here — a future flush will
-        // rewrite the manifest and quietly drop the orphaned entry, or the
-        // operator can repair the segment and restart.
-        //
-        // BUT: quarantine is intentionally gated by whether the caller has
-        // configured the AEAD key for this engine. With no key, a load
-        // failure could mean "segment was encrypted and caller forgot to
-        // pass the key" — silently quarantining in that case would destroy
-        // the user's data. Fail loud instead. Once `aead_key` is set, a
-        // load failure can only mean genuine corruption (the AEAD tag would
-        // catch wrong-key tampering), so quarantine is safe.
+        // Every segment the manifest names must open: without one, searches
+        // would silently miss its documents and show the ones it deletes.
+        // Nothing is renamed, so that after a wrong key or a repair the next
+        // open finds everything where it was (SONNY-8470).
+        try engine.refuseQuarantined();
         try engine.segments.ensureTotalCapacity(allocator, engine.current_manifest.segments.items.len);
         for (engine.current_manifest.segments.items) |seg_entry| {
-            var seg_reader = segment.SegmentReader.initWithAead(
-                io,
-                allocator,
-                engine.seg_dir,
-                seg_entry.id,
-                config.aead_key,
-            ) catch |err| {
-                // HMAC mismatch must NEVER be quarantined — wrong-key /
-                // tampering has to surface, not be silently walked past
-                // (SEC-02, SEC-EXT-0401, GAP-0027).
-                //
-                // Same for UnsupportedSegmentVersion: like the manifest's
-                // format_version gate (errors.zig calls this "a deployment
-                // condition, not corruption"), a segment envelope written by
-                // a newer binary generation must surface loudly, not be
-                // renamed to `seg_<id>.corrupt`. Quarantining it would let
-                // the next flush silently rewrite the manifest without that
-                // segment's entry — permanently destroying the only path
-                // back to a compatible (older) binary, i.e. a downgrade.
-                if (err == error.HmacMismatch or err == error.UnsupportedSegmentVersion) return err;
-
-                // Without AEAD configured, refuse to quarantine: the load
-                // failure is more likely a "you forgot to pass aead_key"
-                // configuration mistake than a corruption event. Preserve
-                // the pre-quarantine fail-loud behavior so the caller sees
-                // the original error.
-                if (config.aead_key == null) return err;
-
-                // Only what the files hold can be damage. Out of memory or
-                // of file handles, or an I/O error, says nothing about them
-                // (SONNY-8470).
-                switch (err) {
-                    error.InvalidData,
-                    error.Incomplete,
-                    error.ChecksumMismatch,
-                    error.TermCountTooLarge,
-                    error.TombstoneCountTooLarge,
-                    error.NormCountTooLarge,
-                    error.PostingsTooLarge,
-                    error.AuthenticationFailed,
-                    error.CiphertextTooShort,
-                    error.FileNotFound,
-                    => {},
-                    else => return err,
-                }
-
-                var name_buf: [40]u8 = undefined;
-                const old_name = std.fmt.bufPrint(&name_buf, "seg_{d}", .{seg_entry.id}) catch {
-                    std.log.warn(
-                        "fts-storage: segment {d} corrupt ({s}); rename failed (name fmt)",
-                        .{ seg_entry.id, @errorName(err) },
-                    );
-                    continue;
-                };
-                var bad_buf: [48]u8 = undefined;
-                const bad_name = std.fmt.bufPrint(&bad_buf, "seg_{d}.corrupt", .{seg_entry.id}) catch {
-                    std.log.warn(
-                        "fts-storage: segment {d} corrupt ({s}); rename failed (bad name fmt)",
-                        .{ seg_entry.id, @errorName(err) },
-                    );
-                    continue;
-                };
-                engine.seg_dir.rename(old_name, engine.seg_dir, bad_name, io) catch |rename_err| {
-                    std.log.warn(
-                        "fts-storage: segment {d} corrupt ({s}); rename to {s} failed ({s})",
-                        .{ seg_entry.id, @errorName(err), bad_name, @errorName(rename_err) },
-                    );
-                    continue;
-                };
-                std.log.warn(
-                    "fts-storage: segment {d} corrupt ({s}); quarantined to {s}",
-                    .{ seg_entry.id, @errorName(err), bad_name },
-                );
+            const seg_reader = engine.openSegment(seg_entry) catch |err| {
+                std.log.warn("fts-storage: segment {d} ({d} documents) cannot be opened ({s})", .{ seg_entry.id, seg_entry.doc_count, @errorName(err) });
+                if (!config.salvage or !isSegmentDamage(err)) return err;
+                try engine.left_out.append(allocator, .{ .id = seg_entry.id, .doc_count = seg_entry.doc_count, .err = err });
                 continue;
             };
-            // The file is only written when there are some: without it their
-            // documents would be back (SONNY-8470).
-            if (seg_entry.tombstone_count > 0 and seg_reader.tombstones.count() == 0) {
-                seg_reader.deinit();
-                return error.InvalidData;
-            }
             engine.segments.appendAssumeCapacity(seg_reader);
         }
 
@@ -563,6 +500,7 @@ pub const Engine = struct {
             seg_reader.deinit();
         }
         self.segments.deinit(self.allocator);
+        self.left_out.deinit(self.allocator);
         self.seg_dir.close(self.io);
 
         self.current_manifest.deinit(self.allocator);
@@ -570,6 +508,65 @@ pub const Engine = struct {
         self.all_tombstones.deinit(self.allocator);
         self.all_norms.deinit(self.allocator);
         self.allocator.destroy(self);
+    }
+
+    fn openSegment(self: *Engine, entry: manifest.SegmentEntry) !segment.SegmentReader {
+        var reader = try segment.SegmentReader.initWithAead(self.io, self.allocator, self.seg_dir, entry.id, self.aead_key);
+        // The file is only written when there are some: without it their
+        // documents would be back.
+        if (entry.tombstone_count > 0 and reader.tombstones.count() == 0) {
+            reader.deinit();
+            return error.InvalidData;
+        }
+        return reader;
+    }
+
+    /// Whether `err` is about what the files of a segment hold. Out of memory
+    /// or of file handles, or an I/O error, says nothing about them, and a
+    /// tag that does not match may only mean that the key is wrong.
+    fn isSegmentDamage(err: anyerror) bool {
+        return switch (err) {
+            error.InvalidData,
+            error.Incomplete,
+            error.ChecksumMismatch,
+            error.TermCountTooLarge,
+            error.TombstoneCountTooLarge,
+            error.NormCountTooLarge,
+            error.PostingsTooLarge,
+            error.CiphertextTooShort,
+            error.FileNotFound,
+            => true,
+            else => false,
+        };
+    }
+
+    /// Earlier versions renamed a segment that did not open, also for a wrong
+    /// key, to `seg_<id>.corrupt` and went on without it. Such an index is
+    /// not complete (docs/README.md says how to go back).
+    fn refuseQuarantined(self: *Engine) !void {
+        var dir = try self.seg_dir.openDir(self.io, ".", .{ .iterate = true });
+        defer dir.close(self.io);
+        var found = false;
+        var it = dir.iterate();
+        while (try it.next(self.io)) |entry| {
+            if (!std.mem.startsWith(u8, entry.name, "seg_") or !std.mem.endsWith(u8, entry.name, ".corrupt")) continue;
+            found = true;
+            const id = std.fmt.parseInt(u64, entry.name["seg_".len .. entry.name.len - ".corrupt".len], 10) catch null;
+            const named = for (self.current_manifest.segments.items) |s| {
+                if (s.id == id) break true;
+            } else false;
+            std.log.warn("fts-storage: segments/{s} was set aside by an earlier version; {s}", .{
+                entry.name,
+                if (named) "rename it back to open the index" else "a compaction has dropped its documents since: rebuild the index",
+            });
+        }
+        if (found) return error.SegmentQuarantined;
+    }
+
+    /// Before anything is written.
+    fn checkWritable(self: *const Engine) !void {
+        if (self.salvage) return error.SalvageReadOnly;
+        if (self.reopen_required) return error.ReopenRequired;
     }
 
     fn loadManifest(
@@ -898,7 +895,7 @@ pub const Engine = struct {
         self.assertOwnedByCurrentThread();
         self.rw_lock.lockUncancelable(self.io);
         defer self.rw_lock.unlock(self.io);
-        if (self.reopen_required) return error.ReopenRequired;
+        try self.checkWritable();
         // Validate inputs at the API boundary before any side effects
         // (SEC-EXT-0101, 0102, 0103, 0104, 0105, 0107, 0205, 0208).
         for (terms) |t| {
@@ -1035,7 +1032,7 @@ pub const Engine = struct {
         self.rw_lock.lockUncancelable(self.io);
         defer self.rw_lock.unlock(self.io);
         if (docs.len == 0) return;
-        if (self.reopen_required) return error.ReopenRequired;
+        try self.checkWritable();
 
         // Validate every doc's inputs up-front so a malformed entry deep in
         // the batch does not leave a partial WAL prefix on disk before the
@@ -1162,7 +1159,7 @@ pub const Engine = struct {
         self.assertOwnedByCurrentThread();
         self.rw_lock.lockUncancelable(self.io);
         defer self.rw_lock.unlock(self.io);
-        if (self.reopen_required) return error.ReopenRequired;
+        try self.checkWritable();
         try self.flushBeforeWrite();
         // Atomic claim (Phase B1).
         const txn_id = self.next_txn_id.fetchAdd(1, .monotonic);
@@ -1247,7 +1244,7 @@ pub const Engine = struct {
     /// MUST hold the writer lock; callers that don't go through `flush()`
     /// instead.
     fn flushLocked(self: *Engine) !void {
-        if (self.reopen_required) return error.ReopenRequired;
+        try self.checkWritable();
         if (self.memtable.dictionary.count() == 0 and self.memtable.tombstones.count() == 0) return;
 
         const next_segment_id = self.current_manifest.counter + 1;
@@ -1463,6 +1460,7 @@ pub const Engine = struct {
         self.assertOwnedByCurrentThread();
         self.rw_lock.lockUncancelable(self.io);
         defer self.rw_lock.unlock(self.io);
+        try self.checkWritable();
         if (self.segments.items.len <= 1) return;
 
         // Build a fresh in-memory memtable holding every (term, doc_id,

@@ -23,10 +23,30 @@ full-text search, written in pure Zig.
 | `ManifestCorrupt` (open) | Both manifests are damaged, or the newest one is and the other lacks the last flush | Rebuild the index |
 | `WalCorrupted` (open) | A damaged log record with a later write after it; the log was not changed | Rebuild the index |
 | `ChecksumMismatch` (open, search, compact) | A segment file is damaged | Rebuild the index |
+| `AuthenticationFailed` (open) | The encryption key is wrong, or a segment file is damaged. Nothing was changed | Open with the right key; if it was right, rebuild the index |
+| `SegmentQuarantined` (open) | An earlier version renamed a segment to `segments/seg_<id>.corrupt` and went on without it. The log names each one | See below |
 
 To rebuild, move the index directory away, open an engine on a new, empty one
-and index every document again from its source. No option opens an index past
-the damage: searches would silently miss documents.
+and index every document again from its source.
+
+`EngineConfig.salvage` opens an index without the segments that are damaged or
+missing, to go on searching while it is rebuilt. `Engine.left_out` lists them.
+Their documents are not found, and documents that were deleted can be found
+again. Such an engine refuses every write (`SalvageReadOnly`), and the option
+does not apply to a segment that fails authentication.
+
+### Segments that were set aside
+
+Up to version 0.1.7, an engine with an encryption key renamed a segment it
+could not open, also when the key was wrong, and opened without it. To go back:
+
+1. Close the engine and copy the index directory.
+2. If the log says that a compaction has dropped the documents since, rebuild
+   the index. Renaming does not bring them back.
+3. Otherwise rename each `segments/seg_<id>.corrupt` to `segments/seg_<id>`.
+4. Open the index with the right key. If that is an error for one of these
+   segments, it is damaged; if it is `AuthenticationFailed` for another one,
+   that one was written with the wrong key. Rebuild the index in both cases.
 
 An interrupted write at the end of the log is not damage. It is cut off when
 the engine opens.

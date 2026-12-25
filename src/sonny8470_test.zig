@@ -21,12 +21,12 @@ const io = std.Io.Threaded.global_single_threaded.io();
 
 const one = [_]u32{1};
 
-fn doc(term: []const u8) [1]TermPosting {
+pub fn doc(term: []const u8) [1]TermPosting {
     return .{.{ .term = term, .positions = &one }};
 }
 
 /// How often `term` matches `doc_id`.
-fn hits(eng: *Engine, term: []const u8, doc_id: u64) !usize {
+pub fn hits(eng: *Engine, term: []const u8, doc_id: u64) !usize {
     var it = try search.TermIterator.init(alloc, eng, term);
     defer it.deinit();
     var n: usize = 0;
@@ -37,10 +37,10 @@ fn hits(eng: *Engine, term: []const u8, doc_id: u64) !usize {
 }
 
 /// Makes every write to the engine's log fail, until restored.
-const ReadOnlyWal = struct {
+pub const ReadOnlyWal = struct {
     good: std.Io.File,
 
-    fn install(eng: *Engine) !ReadOnlyWal {
+    pub fn install(eng: *Engine) !ReadOnlyWal {
         const good = eng.wal_file;
         const bad = try eng.wal_dir.openFile(io, "fts.wal", .{});
         eng.wal_file = bad;
@@ -48,7 +48,7 @@ const ReadOnlyWal = struct {
         return .{ .good = good };
     }
 
-    fn restore(self: ReadOnlyWal, eng: *Engine) void {
+    pub fn restore(self: ReadOnlyWal, eng: *Engine) void {
         eng.wal_file.close(io);
         eng.wal_file = self.good;
         eng.wal_writer.file = self.good;
@@ -494,7 +494,7 @@ test "SONNY-8470: a segment that names something twice is an error" {
 }
 
 /// XOR one byte of a file.
-fn flip(dir: std.Io.Dir, path: []const u8, at: u64) !void {
+pub fn flip(dir: std.Io.Dir, path: []const u8, at: u64) !void {
     const f = try dir.openFile(io, path, .{ .mode = .read_write });
     defer f.close(io);
     var b: [1]u8 = undefined;
@@ -533,7 +533,7 @@ test "SONNY-8470: damaged postings are an error, not other results" {
     for (1..5) |id| try testing.expectEqual(@as(usize, 1), try hits(eng, "t", id));
 }
 
-const log_path = "wal/fts.wal";
+pub const log_path = "wal/fts.wal";
 
 /// Write `log` with the byte at `at` damaged.
 fn putDamaged(dir: std.Io.Dir, log: []u8, at: usize) !void {
