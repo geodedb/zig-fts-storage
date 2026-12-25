@@ -87,4 +87,5 @@ test {
     _ = @import("crypto_backend_smoke_test.zig");
     _ = @import("sonny8470_test.zig");
     _ = @import("sonny8470_durability_test.zig");
+    _ = @import("sonny8470_search_test.zig");
 }
