@@ -130,6 +130,10 @@ pub const WalWriter = struct {
     /// preserves the pre-WRK-037 on-disk format byte-for-byte
     /// (SEC-02, SEC-EXT-0401, GAP-0027).
     hmac_key: ?[]const u8 = null,
+    /// What this log's BEGIN records carry in `doc_id`: a random number other
+    /// than 0, so that a document cannot contain such a record
+    /// (`WalReader.laterWriteFollows`). Earlier versions write 0 and ignore it.
+    begin_tag: u64 = 0,
     /// TEST-ONLY: how many of the next syncs fail.
     test_fail_syncs: if (builtin.is_test) usize else void = if (builtin.is_test) 0 else {},
 
@@ -234,6 +238,9 @@ pub const WalReader = struct {
     /// so it is exactly the safe truncation point for recovery (GSP-1,
     /// graph-storage parity: recovery frontier discipline).
     consumed: u64 = 0,
+    /// What the BEGIN records read so far carry in `doc_id`: the last value
+    /// other than 0 (`WalWriter.begin_tag`), else 0. Null before the first.
+    begin_tag: ?u64 = null,
     /// Explicit read position, separate from the validated recovery frontier.
     /// Windows asynchronous no-follow handles do not have a streaming cursor.
     read_offset: u64 = 0,
@@ -262,6 +269,10 @@ pub const WalReader = struct {
     /// before the next one, so a BEGIN after the damage proves that what is
     /// damaged had been synced. Other records after it prove nothing: the
     /// pages of an interrupted write reach the disk in any order.
+    /// The text of a document can look like a BEGIN. It cannot contain this
+    /// log's tag, and one without a tag only counts outside of the damaged
+    /// record: then an earlier version has gone on with the log. If no BEGIN
+    /// was read or none had a tag, everything counts.
     /// `last_txn`: the highest transaction read before it (SONNY-8470).
     pub fn laterWriteFollows(self: *WalReader, last_txn: u64) !bool {
         const record_len = 1 + 8 + 8 + 4 + 4;
@@ -270,6 +281,8 @@ pub const WalReader = struct {
         const need: usize = if (self.hmac_key != null) record_len + tag_len else record_len;
         const buf = try self.allocator.alloc(u8, 64 * 1024);
         defer self.allocator.free(buf);
+        const record_end = try self.declaredEnd(need);
+        const log_tag = self.begin_tag orelse 0;
         var start = self.consumed + 1;
         while (true) {
             const got = try self.file.readPositionalAll(self.io, buf, start);
@@ -285,10 +298,20 @@ pub const WalReader = struct {
                     _ = backend.Mac.hmac(.sha256, key, rec[0..record_len], &tag) catch return error.InvalidData;
                     if (!std.mem.eql(u8, &tag, rec[record_len..])) continue;
                 }
+                const begin_tag = std.mem.readInt(u64, rec[9..17], .little);
+                if (log_tag != 0 and begin_tag != log_tag and
+                    (begin_tag != 0 or start + i < record_end)) continue;
                 return true;
             }
             start += got - need + 1;
         }
+    }
+
+    /// Where the record at `consumed` ends if its length is right.
+    fn declaredEnd(self: *WalReader, empty_len: usize) !u64 {
+        var len: [4]u8 = undefined;
+        if (try self.file.readPositionalAll(self.io, &len, self.consumed + 17) < len.len) return self.consumed;
+        return self.consumed + empty_len + std.mem.readInt(u32, &len, .little);
     }
 
     fn readNext(self: *WalReader, buffer: []u8) !usize {
@@ -414,6 +437,7 @@ pub const WalReader = struct {
 
         const payload_copy = try self.allocator.dupe(u8, payload);
         self.consumed += record_bytes;
+        if (record_type == .begin and (doc_id != 0 or self.begin_tag == null)) self.begin_tag = doc_id;
 
         return WalRecord{
             .record_type = record_type,

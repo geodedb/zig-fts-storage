@@ -7,6 +7,7 @@
 const std = @import("std");
 const engine = @import("engine.zig");
 const limits = @import("limits.zig");
+const wal = @import("wal.zig");
 const helpers = @import("sonny8470_test.zig");
 
 const testing = std.testing;
@@ -356,4 +357,77 @@ test "SONNY-8470: a failed write that cannot be taken back durably stops further
         try testing.expectEqual(@as(usize, 0), try hits(eng, "t", 2));
         try testing.expectEqual(2 - failures, try hits(eng, "t", 3));
     };
+}
+
+/// A BEGIN record as text of a document could contain it.
+fn beginRecord(tag: u64) [25]u8 {
+    var buf: std.ArrayListUnmanaged(u8) = .empty;
+    defer buf.deinit(alloc);
+    const rec = wal.WalRecord{ .record_type = .begin, .txn_id = std.math.maxInt(u64), .doc_id = tag };
+    rec.serializeInto(alloc, &buf) catch unreachable;
+    return buf.items[0..25].*;
+}
+
+test "SONNY-8470: the text of a document does not turn an interrupted write into damage" {
+    // With one document in the log before it, or none.
+    for (0..2) |before| for ([_]u64{ 0, 7 }) |tag| {
+        const text = beginRecord(tag);
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var end: u64 = 0;
+        {
+            const eng = try Engine.init(io, alloc, tmp.dir);
+            defer eng.deinit();
+            if (before == 1) try eng.indexDocument(1, &doc("t"));
+            try eng.indexDocument(2, &doc(&text));
+            end = eng.wal_writer.offset;
+        }
+        // The checksum of the document's record.
+        try zero(tmp.dir, log_path, end - 25 - 4, 4);
+        const eng = try Engine.init(io, alloc, tmp.dir);
+        defer eng.deinit();
+        try testing.expectEqual(before, try hits(eng, "t", 1));
+        try testing.expectEqual(@as(usize, 0), try hits(eng, &text, 2));
+    };
+}
+
+test "SONNY-8470: damage before a later write is found in logs of earlier versions and mixed ones" {
+    // Which of three writes carry the 0 of earlier versions.
+    for (0..8) |old| for (0..2) |damaged| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var ends: [3]u64 = undefined;
+        {
+            const eng = try Engine.init(io, alloc, tmp.dir);
+            defer eng.deinit();
+            const tag = eng.wal_writer.begin_tag;
+            for (&ends, 0..) |*end, i| {
+                eng.wal_writer.begin_tag = if (old >> @intCast(i) & 1 == 1) 0 else tag;
+                try eng.indexDocument(i + 1, &doc("t"));
+                end.* = eng.wal_writer.offset;
+            }
+        }
+        // The checksum of the document's record.
+        try zero(tmp.dir, log_path, ends[damaged] - 25 - 4, 4);
+        try expectOpenError(error.WalCorrupted, tmp.dir, .{});
+    };
+}
+
+test "SONNY-8470: one log keeps one tag, and an emptied one gets another" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var tag: u64 = 0;
+    {
+        const eng = try Engine.init(io, alloc, tmp.dir);
+        defer eng.deinit();
+        tag = eng.wal_writer.begin_tag;
+        try testing.expect(tag != 0);
+        try eng.indexDocument(1, &doc("t"));
+    }
+    const eng = try Engine.init(io, alloc, tmp.dir);
+    defer eng.deinit();
+    try testing.expectEqual(tag, eng.wal_writer.begin_tag);
+    try eng.flush();
+    try testing.expect(eng.wal_writer.begin_tag != tag);
+    try testing.expect(eng.wal_writer.begin_tag != 0);
 }
