@@ -794,10 +794,9 @@ pub const Engine = struct {
 
         // Heal the txn-id allocator past everything the tail contains —
         // including uncommitted residue (GSP-3) and records that `next()`
-        // skipped via error.InvalidData (unknown type / HMAC-backend
-        // failure). Those records' bytes are preserved by truncation just
-        // like any other CRC-valid record, so their txn_id must never be
-        // reissued either (GSP-3 follow-up). Replay runs single-threaded
+        // skipped via error.InvalidData (unknown type). Those records' bytes
+        // are preserved by truncation just like any other CRC-valid record, so
+        // their txn_id must never be reissued either (GSP-3 follow-up). Replay runs single-threaded
         // inside init, so plain load+store is safe; atomics for consistency.
         const heal_txn = @max(max_seen_txn, reader.max_skipped_txn);
         if (heal_txn >= self.next_txn_id.load(.monotonic)) {

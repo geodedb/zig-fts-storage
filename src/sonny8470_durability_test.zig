@@ -8,6 +8,7 @@ const std = @import("std");
 const engine = @import("engine.zig");
 const limits = @import("limits.zig");
 const wal = @import("wal.zig");
+const utils = @import("utils.zig");
 const helpers = @import("sonny8470_test.zig");
 
 const testing = std.testing;
@@ -430,4 +431,56 @@ test "SONNY-8470: one log keeps one tag, and an emptied one gets another" {
     try eng.flush();
     try testing.expect(eng.wal_writer.begin_tag != tag);
     try testing.expect(eng.wal_writer.begin_tag != 0);
+}
+
+test "SONNY-8470: an HMAC that cannot be computed fails the open and changes nothing" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    defer utils.test_fail_hmac = null;
+    {
+        const eng = try Engine.initWithConfig(io, alloc, tmp.dir, .{ .hmac_key = hmac_key });
+        defer eng.deinit();
+        // Two manifests, and two documents in the log.
+        for (1..5) |id| {
+            try eng.indexDocument(id, &doc("t"));
+            if (id < 3) try eng.flush();
+        }
+    }
+    const before = try readLog(tmp.dir);
+    defer alloc.free(before);
+    // Each call an open makes: two manifests, then six records.
+    for (0..8) |call| {
+        utils.test_fail_hmac = call;
+        try expectOpenError(error.HmacUnavailable, tmp.dir, .{ .hmac_key = hmac_key });
+        try testing.expectEqual(null, utils.test_fail_hmac);
+        const after = try readLog(tmp.dir);
+        defer alloc.free(after);
+        try testing.expectEqualSlices(u8, before, after);
+    }
+    const eng = try Engine.initWithConfig(io, alloc, tmp.dir, .{ .hmac_key = hmac_key });
+    defer eng.deinit();
+    for (1..5) |id| try testing.expectEqual(@as(usize, 1), try hits(eng, "t", id));
+}
+
+test "SONNY-8470: an HMAC that cannot be computed does not make damage an interrupted write" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    defer utils.test_fail_hmac = null;
+    var first: u64 = 0;
+    {
+        const eng = try Engine.initWithConfig(io, alloc, tmp.dir, .{ .hmac_key = hmac_key });
+        defer eng.deinit();
+        try eng.indexDocument(1, &doc("t"));
+        first = eng.wal_writer.offset;
+        try eng.indexDocument(2, &doc("t"));
+    }
+    // The tag of the first COMMIT; the search for a later write needs an HMAC.
+    try zero(tmp.dir, log_path, first - tag_len, tag_len);
+    const before = try readLog(tmp.dir);
+    defer alloc.free(before);
+    utils.test_fail_hmac = 3;
+    try expectOpenError(error.HmacUnavailable, tmp.dir, .{ .hmac_key = hmac_key });
+    const after = try readLog(tmp.dir);
+    defer alloc.free(after);
+    try testing.expectEqualSlices(u8, before, after);
 }
