@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `indexDocument` and `indexDocumentBatch` refuse the id of a deleted document with `DocumentDeleted`, before anything is written; until now the call succeeded and the document was never found. Logs of earlier versions open as before (SONNY-8470).
 - The automatic flush also starts once the log is 256 MiB long, so that the next open always accepts it; until now only the number of documents counted. A batch of more than about 9.75 GiB is refused with `BatchTooLarge` (SONNY-8470).
 - What a failed write left in the log is removed durably; if that fails, later writes return `ReopenRequired` (SONNY-8470).
+- The BEGIN records of a log carry a random number in the field for the document id, which earlier versions write as 0 and ignore, so that the text of a document is not taken for a log record. Earlier versions read such logs (SONNY-8470).
 
 ## [0.1.7] - 2026-12-14
 

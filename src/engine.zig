@@ -409,7 +409,8 @@ pub const Engine = struct {
 
         // Replay WAL. The returned offset is the end of the last valid
         // record; anything beyond it is a torn tail from the crash.
-        const wal_valid_bytes = try engine.replayWal();
+        var begin_tag: ?u64 = null;
+        const wal_valid_bytes = try engine.replayWal(&begin_tag);
 
         // Build the engine-wide aggregated tombstone set so isDeleted is O(1)
         // (PERF-0006, WRK-031). Walk every segment's tombstones plus the
@@ -462,6 +463,8 @@ pub const Engine = struct {
             allocator,
             config.hmac_key,
         );
+        // The rest of the log goes on with its tag; one without gets a tag.
+        engine.wal_writer.begin_tag = if (begin_tag orelse 0 != 0) begin_tag.? else newBeginTag(io);
         // The log may be new: what is written to it is only durable if its
         // name is (SONNY-8470).
         try utils.syncDir(io, engine.wal_dir);
@@ -684,7 +687,8 @@ pub const Engine = struct {
     /// Returns the number of validated WAL bytes (the safe truncation point):
     /// everything past it is a torn tail that future appends must overwrite,
     /// or replay will never reach them (GSP-2).
-    fn replayWal(self: *Engine) !u64 {
+    /// `begin_tag` is set to the log's (`WalReader.begin_tag`).
+    fn replayWal(self: *Engine, begin_tag: *?u64) !u64 {
         // SEC-EXT-0301: O_NOFOLLOW on the WAL — an attacker with write access
         // to the wal/ directory must not be able to redirect replay through a
         // symlink.
@@ -834,6 +838,7 @@ pub const Engine = struct {
             }
         }
 
+        begin_tag.* = reader.begin_tag;
         return reader.consumed;
     }
 
@@ -1005,7 +1010,7 @@ pub const Engine = struct {
             try self.wal_writer.append(.{
                 .record_type = .begin,
                 .txn_id = txn_id,
-                .doc_id = 0,
+                .doc_id = self.wal_writer.begin_tag,
                 .payload = "",
             });
             try self.wal_writer.append(rec);
@@ -1136,7 +1141,7 @@ pub const Engine = struct {
             if (i == 0) try self.wal_writer.append(.{
                 .record_type = .begin,
                 .txn_id = txn_id,
-                .doc_id = 0,
+                .doc_id = self.wal_writer.begin_tag,
                 .payload = "",
             });
             try self.wal_writer.append(.{
@@ -1193,11 +1198,20 @@ pub const Engine = struct {
         };
     }
 
+    fn newBeginTag(io: std.Io) u64 {
+        var bytes: [8]u8 = undefined;
+        // fips-exempt: non-security — tells the log's own records from the
+        // text of a document; it protects nothing (the HMAC does).
+        io.random(&bytes);
+        return @max(1, std.mem.readInt(u64, &bytes, .little));
+    }
+
     /// Empty the log after a flush, once the manifest that covers it cannot
     /// be lost any more.
     fn resetWal(self: *Engine) !void {
         try utils.syncDir(self.io, self.dir);
         try self.wal_writer.rollback(0);
+        self.wal_writer.begin_tag = newBeginTag(self.io);
     }
 
     /// Delete a document. Errors and a flush that is due as in
@@ -1228,7 +1242,7 @@ pub const Engine = struct {
         const begin_rec = wal.WalRecord{
             .record_type = .begin,
             .txn_id = txn_id,
-            .doc_id = 0,
+            .doc_id = self.wal_writer.begin_tag,
             .payload = "",
         };
         const commit_rec = wal.WalRecord{
