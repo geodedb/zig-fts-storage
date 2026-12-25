@@ -112,6 +112,18 @@ pub const WalRecord = struct {
     }
 };
 
+/// Type, transaction, document and payload length.
+const header_len = 1 + 8 + 8 + 4;
+/// A record without payload, and without HMAC.
+const begin_len = header_len + 4;
+
+/// Whether `rec` is a BEGIN record of any transaction and tag.
+fn isBegin(rec: *const [begin_len]u8) bool {
+    return rec[0] == @intFromEnum(WalRecordType.begin) and
+        std.mem.allEqual(u8, rec[17..21], 0) and
+        std.mem.readInt(u32, rec[21..25], .little) == utils.hashCrc32c(rec[0..21]);
+}
+
 pub const WalWriter = struct {
     file: std.Io.File,
     allocator: Allocator,
@@ -135,6 +147,8 @@ pub const WalWriter = struct {
     begin_tag: u64 = 0,
     /// TEST-ONLY: how many of the next syncs fail.
     test_fail_syncs: if (builtin.is_test) usize else void = if (builtin.is_test) 0 else {},
+    /// TEST-ONLY: called at each sync.
+    test_on_sync: if (builtin.is_test) ?*const fn (*WalWriter) void else void = if (builtin.is_test) null else {},
 
     /// The file must allow reading and writing: initialization queries its size.
     pub fn init(io: std.Io, file: std.Io.File, allocator: Allocator) !WalWriter {
@@ -168,6 +182,8 @@ pub const WalWriter = struct {
         if (record.payload.len > limits.MAX_WAL_PAYLOAD_BYTES) return error.PayloadTooLarge;
         self.scratch.clearRetainingCapacity();
         try record.serializeInto(self.allocator, &self.scratch);
+        // With a key no text passes for a record.
+        const looks_like_record = self.hmac_key == null and containsBegin(record.payload);
 
         // HMAC-SHA256 envelope when configured (SEC-02, SEC-EXT-0401,
         // GAP-0027). The tag is computed over the entire serialized record
@@ -185,8 +201,26 @@ pub const WalWriter = struct {
             try self.scratch.appendSlice(self.allocator, &tag);
         }
 
+        // Its length must be right before the text can be on the disk: then
+        // `laterWriteFollows` knows that the text belongs to this record.
+        // What precedes it, the BEGIN with the tag, is synced as well
+        // (SONNY-8470).
+        if (looks_like_record) {
+            try self.file.setLength(self.io, self.offset + self.scratch.items.len);
+            try self.file.writePositionalAll(self.io, self.scratch.items[0..header_len], self.offset);
+            try self.sync();
+        }
         try self.file.writePositionalAll(self.io, self.scratch.items, self.offset);
         self.offset += self.scratch.items.len;
+    }
+
+    /// Whether `text` holds what `laterWriteFollows` takes for a BEGIN.
+    fn containsBegin(text: []const u8) bool {
+        if (text.len < begin_len) return false;
+        for (0..text.len - begin_len + 1) |i| {
+            if (isBegin(text[i..][0..begin_len])) return true;
+        }
+        return false;
     }
 
     pub fn sync(self: *WalWriter) !void {
@@ -194,6 +228,7 @@ pub const WalWriter = struct {
             self.test_fail_syncs -= 1;
             return error.InputOutput;
         }
+        if (builtin.is_test) if (self.test_on_sync) |f| f(self);
         try self.file.sync(self.io);
     }
 
@@ -271,12 +306,18 @@ pub const WalReader = struct {
     /// log's tag, and one without a tag only counts outside of the damaged
     /// record: then an earlier version has gone on with the log. If no BEGIN
     /// was read or none had a tag, everything counts.
+    /// The length of the damaged record can be what is damaged. One that no
+    /// record can have, or that reaches past the end of the file, says nothing
+    /// about where the record ends, and everything after `consumed` is outside
+    /// of it. One that is possible is believed: `WalWriter.append` makes it
+    /// durable before a text that looks like a BEGIN. The price is that writes
+    /// of an earlier version inside such a length are not seen; close the
+    /// index before going back to an earlier version (docs/README.md).
     /// `last_txn`: the highest transaction read before it (SONNY-8470).
     pub fn laterWriteFollows(self: *WalReader, last_txn: u64) !bool {
-        const record_len = 1 + 8 + 8 + 4 + 4;
         // fips-exempt: compile-time tag length only (HMAC goes through the seam).
         const tag_len = std.crypto.auth.hmac.sha2.HmacSha256.mac_length;
-        const need: usize = if (self.hmac_key != null) record_len + tag_len else record_len;
+        const need: usize = if (self.hmac_key != null) begin_len + tag_len else begin_len;
         const buf = try self.allocator.alloc(u8, 64 * 1024);
         defer self.allocator.free(buf);
         const record_end = try self.declaredEnd(need);
@@ -287,14 +328,12 @@ pub const WalReader = struct {
             if (got < need) return false;
             for (0..got - need + 1) |i| {
                 const rec = buf[i..][0..need];
-                if (rec[0] != @intFromEnum(WalRecordType.begin)) continue;
+                if (!isBegin(rec[0..begin_len])) continue;
                 if (std.mem.readInt(u64, rec[1..9], .little) <= last_txn) continue;
-                if (!std.mem.allEqual(u8, rec[17..21], 0)) continue;
-                if (std.mem.readInt(u32, rec[21..25], .little) != utils.hashCrc32c(rec[0..21])) continue;
                 if (self.hmac_key) |key| {
                     var tag: [tag_len]u8 = undefined;
-                    try utils.hmacSha256(key, rec[0..record_len], &tag);
-                    if (!std.mem.eql(u8, &tag, rec[record_len..])) continue;
+                    try utils.hmacSha256(key, rec[0..begin_len], &tag);
+                    if (!std.mem.eql(u8, &tag, rec[begin_len..])) continue;
                 }
                 const begin_tag = std.mem.readInt(u64, rec[9..17], .little);
                 if (log_tag != 0 and begin_tag != log_tag and
@@ -305,15 +344,20 @@ pub const WalReader = struct {
         }
     }
 
-    /// Where the record at `consumed` ends if its length is right.
+    /// Where the record at `consumed` ends, or `consumed` if its length
+    /// cannot be right.
     fn declaredEnd(self: *WalReader, empty_len: usize) !u64 {
         var len: [4]u8 = undefined;
         if (try self.file.readPositionalAll(self.io, &len, self.consumed + 17) < len.len) return self.consumed;
-        return self.consumed + empty_len + std.mem.readInt(u32, &len, .little);
+        const payload_len = std.mem.readInt(u32, &len, .little);
+        const end = self.consumed + empty_len + payload_len;
+        if (payload_len > limits.MAX_WAL_PAYLOAD_BYTES or end > (try self.file.stat(self.io)).size) return self.consumed;
+        return end;
     }
 
     fn readNext(self: *WalReader, buffer: []u8) !usize {
-        const count = try self.file.readPositional(self.io, &.{buffer}, self.read_offset);
+        // All of it: less is taken for the end of the log (SONNY-8470).
+        const count = try self.file.readPositionalAll(self.io, buffer, self.read_offset);
         if (count == 0) return error.EndOfStream;
         self.read_offset += count;
         return count;

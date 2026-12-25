@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The BEGIN records of a log carry a random number in the field for the document id, which earlier versions write as 0 and ignore, so that the text of a document is not taken for a log record. Earlier versions read such logs (SONNY-8470).
 - An HMAC that cannot be computed is `HmacUnavailable`: replay no longer skips the record, and a manifest no longer counts as damaged (SONNY-8470).
 - A phrase search takes the engine's lock once, so that it ends also while a write waits for it. A thread must not hold two iterators, nor write while it holds one (SONNY-8470).
+- A log record whose length cannot be right no longer hides later writes of an earlier version; the open returns `WalCorrupted`. Before going back to an earlier version, flush and close the index; see docs/README.md (SONNY-8470).
+- A document whose text looks like a log record is never taken for one after an interrupted write (SONNY-8470).
+- A short read of the log is not taken for its end (SONNY-8470).
 
 ## [0.1.7] - 2026-12-14
 

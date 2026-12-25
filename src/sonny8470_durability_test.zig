@@ -21,7 +21,7 @@ const io = std.Io.Threaded.global_single_threaded.io();
 const aead_key = "32-bytes-of-aes-gcm-key-PLEASE!!";
 
 /// Two segments, with document 1 and document 2.
-fn twoSegments(dir: std.Io.Dir, key: ?[]const u8) !void {
+pub fn twoSegments(dir: std.Io.Dir, key: ?[]const u8) !void {
     const eng = try Engine.initWithConfig(io, alloc, dir, .{ .aead_key = key });
     defer eng.deinit();
     for (1..3) |id| {
@@ -30,13 +30,13 @@ fn twoSegments(dir: std.Io.Dir, key: ?[]const u8) !void {
     }
 }
 
-fn expectBoth(dir: std.Io.Dir, key: ?[]const u8) !void {
+pub fn expectBoth(dir: std.Io.Dir, key: ?[]const u8) !void {
     const eng = try Engine.initWithConfig(io, alloc, dir, .{ .aead_key = key });
     defer eng.deinit();
     for (1..3) |id| try testing.expectEqual(@as(usize, 1), try hits(eng, "t", id));
 }
 
-fn expectOpenError(expected: anyerror, dir: std.Io.Dir, config: engine.EngineConfig) !void {
+pub fn expectOpenError(expected: anyerror, dir: std.Io.Dir, config: engine.EngineConfig) !void {
     if (Engine.initWithConfig(io, alloc, dir, config)) |eng| {
         eng.deinit();
         return error.TestExpectedError;
@@ -135,13 +135,13 @@ const log_path = helpers.log_path;
 const tagged_len = 25 + tag_len;
 const tag_len = 32;
 
-fn zero(dir: std.Io.Dir, path: []const u8, at: u64, comptime len: usize) !void {
+pub fn zero(dir: std.Io.Dir, path: []const u8, at: u64, comptime len: usize) !void {
     const f = try dir.openFile(io, path, .{ .mode = .read_write });
     defer f.close(io);
     try f.writePositionalAll(io, &[_]u8{0} ** len, at);
 }
 
-fn readLog(dir: std.Io.Dir) ![]u8 {
+pub fn readLog(dir: std.Io.Dir) ![]u8 {
     return dir.readFileAlloc(io, log_path, alloc, .unlimited);
 }
 
@@ -361,7 +361,7 @@ test "SONNY-8470: a failed write that cannot be taken back durably stops further
 }
 
 /// A BEGIN record as text of a document could contain it.
-fn beginRecord(tag: u64) [25]u8 {
+pub fn beginRecord(tag: u64) [25]u8 {
     var buf: std.ArrayListUnmanaged(u8) = .empty;
     defer buf.deinit(alloc);
     const rec = wal.WalRecord{ .record_type = .begin, .txn_id = std.math.maxInt(u64), .doc_id = tag };
