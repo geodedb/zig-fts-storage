@@ -48,6 +48,11 @@ pub const EngineError = error{
     /// A log record is damaged and a later write follows it: not the end of
     /// an interrupted write. The log is left as it is (SONNY-8470).
     WalCorrupted,
+    /// An earlier version set a segment aside (`seg_<id>.corrupt`): the index
+    /// is not complete. The log names each one (SONNY-8470).
+    SegmentQuarantined,
+    /// The engine was opened with `EngineConfig.salvage` (SONNY-8470).
+    SalvageReadOnly,
     EmptyTerm,
     TermTooLong,
     PositionCountTooLarge,
@@ -83,6 +88,6 @@ pub const EngineError = error{
     /// both the plaintext and AEAD-encrypted segment-load paths. Like
     /// `UnsupportedManifestVersion`, this is a deployment condition (a
     /// newer binary wrote the segment), not corruption — it must always
-    /// fail loud and must never be quarantined to `seg_<id>.corrupt`.
+    /// fail loud, also with `EngineConfig.salvage`.
     UnsupportedSegmentVersion,
 };
