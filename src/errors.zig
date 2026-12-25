@@ -67,6 +67,9 @@ pub const EngineError = error{
     /// Surfaced by WAL replay and manifest load when `EngineConfig.hmac_key`
     /// is set (SEC-02, SEC-EXT-0401, GAP-0027).
     HmacMismatch,
+    /// The HMAC could not be computed (a failure of the crypto module). It
+    /// says nothing about the data; nothing was changed (SONNY-8470).
+    HmacUnavailable,
     /// AES-256-GCM key must be exactly 32 bytes; SEC-EXT-0402.
     InvalidKey,
     /// AES-256-GCM segment ciphertext was shorter than the minimum

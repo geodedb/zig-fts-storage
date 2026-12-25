@@ -5,7 +5,6 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const utils = @import("utils.zig");
 const limits = @import("limits.zig");
-const crypto_backend = @import("crypto_backend");
 
 pub const Error = @import("errors.zig").ManifestError;
 
@@ -94,7 +93,7 @@ pub const Manifest = struct {
         if (hmac_key) |key| {
             var tag: [Hmac.mac_length]u8 = undefined;
             // FIPS-0004: integrity HMAC-SHA256 via the seam.
-            _ = crypto_backend.Mac.hmac(.sha256, key, buf[0..pos], &tag) catch return error.OutOfMemory;
+            try utils.hmacSha256(key, buf[0..pos], &tag);
             @memcpy(buf[pos .. pos + Hmac.mac_length], &tag);
         }
 
@@ -126,7 +125,7 @@ pub const Manifest = struct {
         if (hmac_key) |key| {
             var computed_tag: [Hmac.mac_length]u8 = undefined;
             // FIPS-0004: integrity HMAC-SHA256 via the seam.
-            _ = crypto_backend.Mac.hmac(.sha256, key, data[0..core_end], &computed_tag) catch return error.InvalidData;
+            try utils.hmacSha256(key, data[0..core_end], &computed_tag);
             if (!std.mem.eql(u8, data[core_end..], &computed_tag)) return error.HmacMismatch;
         }
 

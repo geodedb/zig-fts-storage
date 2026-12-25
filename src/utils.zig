@@ -218,6 +218,18 @@ pub fn aeadEncrypt(
     return out;
 }
 
+/// TEST-ONLY: the HMAC call, counted from 0, that fails.
+pub var test_fail_hmac: if (builtin.is_test) ?usize else void = if (builtin.is_test) null else {};
+
+/// HMAC-SHA256 via the seam. A failure says nothing about the data.
+pub fn hmacSha256(key: []const u8, msg: []const u8, tag: []u8) error{HmacUnavailable}!void {
+    if (builtin.is_test) if (test_fail_hmac) |n| {
+        test_fail_hmac = if (n == 0) null else n - 1;
+        if (n == 0) return error.HmacUnavailable;
+    };
+    _ = crypto_backend.Mac.hmac(.sha256, key, msg, tag) catch return error.HmacUnavailable;
+}
+
 pub fn aeadDecrypt(
     key: []const u8,
     ciphertext: []const u8,

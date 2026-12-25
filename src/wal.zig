@@ -6,7 +6,6 @@ const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const utils = @import("utils.zig");
 const limits = @import("limits.zig");
-const backend = @import("crypto_backend");
 
 pub const Error = @import("errors.zig").WalError;
 
@@ -182,7 +181,7 @@ pub const WalWriter = struct {
             // FIPS-0004: integrity HMAC-SHA256 via the seam. Tag is computed
             // over the full serialized record (header || payload || crc),
             // preserving the pre-WRK-037 wire format byte-for-byte.
-            _ = backend.Mac.hmac(.sha256, key, self.scratch.items, &tag) catch return error.InvalidData;
+            try utils.hmacSha256(key, self.scratch.items, &tag);
             try self.scratch.appendSlice(self.allocator, &tag);
         }
 
@@ -227,9 +226,8 @@ pub const WalReader = struct {
     /// pre-WRK-037 wire format (SEC-02, SEC-EXT-0401, GAP-0027).
     hmac_key: ?[]const u8 = null,
     /// Tracks the highest txn_id among CRC-valid records that `next()`
-    /// skipped via `error.InvalidData` (unknown record type / HMAC-backend
-    /// failure); recovery must heal its txn allocator past these too, since
-    /// their bytes are preserved by truncation (GSP-3 follow-up).
+    /// skipped via `error.InvalidData` (unknown record type); recovery must
+    /// heal its txn allocator past these too, since their bytes are preserved by truncation (GSP-3 follow-up).
     max_skipped_txn: u64 = 0,
     /// Total bytes of fully-validated records consumed so far — including
     /// unknown-type records that were skipped for forward compat (their CRC
@@ -295,7 +293,7 @@ pub const WalReader = struct {
                 if (std.mem.readInt(u32, rec[21..25], .little) != utils.hashCrc32c(rec[0..21])) continue;
                 if (self.hmac_key) |key| {
                     var tag: [tag_len]u8 = undefined;
-                    _ = backend.Mac.hmac(.sha256, key, rec[0..record_len], &tag) catch return error.InvalidData;
+                    try utils.hmacSha256(key, rec[0..record_len], &tag);
                     if (!std.mem.eql(u8, &tag, rec[record_len..])) continue;
                 }
                 const begin_tag = std.mem.readInt(u64, rec[9..17], .little);
@@ -329,10 +327,10 @@ pub const WalReader = struct {
     /// and optional HMAC — so an unknown (future) record type leaves the
     /// stream aligned on the next record and counted in `consumed`. Callers
     /// that skip `error.InvalidData` therefore resume at a record boundary
-    /// instead of desyncing mid-record. Every `error.InvalidData` path (an
-    /// unknown type, or an HMAC-backend failure on an otherwise CRC-valid
-    /// record) shares this guarantee. `error.PayloadTooLarge` does NOT: an
-    /// oversized `payload_len` means the record's extent is untrusted before
+    /// instead of desyncing mid-record. An unknown type is the only
+    /// `error.InvalidData`; `error.HmacUnavailable` says nothing about the
+    /// record and must not be skipped (SONNY-8470). `error.PayloadTooLarge` does
+    /// NOT share the guarantee: an oversized `payload_len` means the record's extent is untrusted before
     /// its payload is ever read, so it is treated as a torn tail — `consumed`
     /// is left at the last good record, not advanced past this one.
     pub fn next(self: *WalReader) !?WalRecord {
@@ -399,18 +397,7 @@ pub const WalReader = struct {
             @memcpy(msg[header_buf.len..], payload_and_crc);
 
             var computed_tag: [Hmac.mac_length]u8 = undefined;
-            _ = backend.Mac.hmac(.sha256, key, msg, &computed_tag) catch {
-                // The full record (header + payload + crc + tag) was already
-                // read from the stream and is CRC-valid — only the HMAC
-                // backend call itself failed. The stream is aligned on the
-                // next record, so these bytes must still count toward
-                // `consumed` (GSP-1): understating it here would make a
-                // later truncation-at-`consumed` chop valid, already-durable
-                // record bytes.
-                self.consumed += record_bytes + Hmac.mac_length;
-                if (txn_id > self.max_skipped_txn) self.max_skipped_txn = txn_id;
-                return error.InvalidData;
-            };
+            try utils.hmacSha256(key, msg, &computed_tag);
 
             if (!std.mem.eql(u8, &stored_tag, &computed_tag)) return error.HmacMismatch;
             // Truncation-accounting guard (tests/fault_injection.zig "HMAC-mode
