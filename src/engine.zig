@@ -34,11 +34,11 @@ pub const TermPosting = struct {
 /// ceiling vs the per-record 186 docs/s ceiling — a ~69x gain when the
 /// caller is in a position to batch.
 ///
-/// Crash semantics are unchanged: each (doc_id, terms) entry is still
-/// bracketed with BEGIN / COMMIT WAL records sharing one txn_id, so a
-/// crash mid-batch leaves the WAL with whatever records were durable at
-/// the moment fsync returned (zero of them, if the crash preceded fsync;
-/// all of them, otherwise). Partial-batch durability is not exposed.
+/// The batch is not atomic: it has one BEGIN record, and each entry its own
+/// transaction id and COMMIT. Once `indexDocumentBatch` has returned, every
+/// entry is durable. After a crash before that, the next open finds the
+/// first entries of the batch: none, some or all of them, never an entry
+/// without the ones before it (SONNY-8470).
 pub const DocBatch = struct {
     doc_id: u64,
     terms: []const TermPosting,
@@ -76,7 +76,8 @@ pub const EngineConfig = struct {
     /// search what is left while the index is rebuilt. `Engine.left_out`
     /// lists them: their documents are not found, and documents that only
     /// they mark as deleted are found again. The engine is read-only then
-    /// (`error.SalvageReadOnly`) and leaves the segments alone. A segment
+    /// (`error.SalvageReadOnly`), and no file or directory of the index is
+    /// created or changed. Plaintext postings are read in full. A segment
     /// that cannot be authenticated is never left out: the key may be wrong.
     /// Without a key, encrypted segments look damaged (SONNY-8470).
     salvage: bool = false,
@@ -127,6 +128,7 @@ pub const Engine = struct {
     /// that case, preserving the prior behavior bit-for-bit.
     all_norms: std.AutoHashMapUnmanaged(u64, u32) = .empty,
 
+    /// Undefined with `EngineConfig.salvage`, as is the writer's.
     wal_file: std.Io.File,
     wal_writer: wal.WalWriter,
     /// Atomic transaction counter. Phase B1 of the concurrency-model
@@ -294,18 +296,20 @@ pub const Engine = struct {
         // WAL and segment data unreadable to other local users on POSIX
         // systems (SEC-09, SEC-EXT-0302). On platforms where `Permissions` is
         // a zero-sized enum (Windows, WASI) this collapses to default_dir.
-        base_dir.createDir(io, "wal", utils.dirMode(0o700)) catch |err| {
-            if (err != error.PathAlreadyExists) return err;
-        };
-        base_dir.createDir(io, "segments", utils.dirMode(0o700)) catch |err| {
-            if (err != error.PathAlreadyExists) return err;
-        };
+        if (!config.salvage) {
+            base_dir.createDir(io, "wal", utils.dirMode(0o700)) catch |err| {
+                if (err != error.PathAlreadyExists) return err;
+            };
+            base_dir.createDir(io, "segments", utils.dirMode(0o700)) catch |err| {
+                if (err != error.PathAlreadyExists) return err;
+            };
+        }
 
-        engine.wal_dir = try base_dir.openDir(io, "wal", .{});
+        engine.wal_dir = try openSubDir(io, base_dir, "wal", config.salvage);
         errdefer engine.wal_dir.close(io);
-        engine.seg_dir = try base_dir.openDir(io, "segments", .{});
+        engine.seg_dir = try openSubDir(io, base_dir, "segments", config.salvage);
         errdefer engine.seg_dir.close(io);
-        try utils.syncDir(io, base_dir);
+        if (!config.salvage) try utils.syncDir(io, base_dir);
 
         // Load Manifest A/B. Distinguish between "absent" (FileNotFound) and
         // "corrupt" (any other deserialize failure). The A/B rotation is
@@ -346,7 +350,8 @@ pub const Engine = struct {
             return error.UnsupportedManifestVersion;
         }
 
-        if (res_a == .corrupt and res_b == .corrupt) return error.ManifestCorrupt;
+        // One that is damaged and none beside it was written by a flush too.
+        if (res_a != .ok and res_b != .ok and (res_a == .corrupt or res_b == .corrupt)) return error.ManifestCorrupt;
 
         const man_a: ?manifest.Manifest = if (res_a == .ok) res_a.ok else null;
         const man_b: ?manifest.Manifest = if (res_b == .ok) res_b.ok else null;
@@ -362,13 +367,17 @@ pub const Engine = struct {
         // state after the one that is left wrote segment counter + 1: if
         // that exists, opening would silently drop it (its log records are
         // gone) and the next flush would overwrite it (SONNY-8470).
-        if (res_a == .corrupt or res_b == .corrupt) {
-            var name_buf: [32]u8 = undefined;
-            const newer = std.fmt.bufPrint(&name_buf, "seg_{d}", .{engine.current_manifest.counter +| 1}) catch unreachable;
-            if (engine.seg_dir.access(io, newer, .{})) |_| {
-                return error.ManifestCorrupt;
-            } else |err| if (err != error.FileNotFound) return err;
+        // From the second flush on there are two, so a missing one is lost.
+        // Before it, only the log can tell (`checkFirstFlushes`).
+        const damaged = res_a == .corrupt or res_b == .corrupt;
+        const one_missing = res_a == .absent or res_b == .absent;
+        const second_flush = engine.current_manifest.counter >= 2;
+        if (damaged or (one_missing and second_flush)) {
+            if (try engine.hasSegment(engine.current_manifest.counter +| 1)) return error.ManifestCorrupt;
         }
+        // No index gets there. Counting on from it would overflow.
+        if (engine.current_manifest.counter > limits.MAX_COUNTER or
+            engine.current_manifest.last_checkpoint_lsn > limits.MAX_COUNTER) return error.ManifestCorrupt;
 
         // Deinit whichever manifest was not selected
         if (man_a) |m| {
@@ -411,6 +420,7 @@ pub const Engine = struct {
         // record; anything beyond it is a torn tail from the crash.
         var begin_tag: ?u64 = null;
         const wal_valid_bytes = try engine.replayWal(&begin_tag);
+        if (one_missing and !damaged and !second_flush) try engine.checkFirstFlushes();
 
         // Build the engine-wide aggregated tombstone set so isDeleted is O(1)
         // (PERF-0006, WRK-031). Walk every segment's tombstones plus the
@@ -439,6 +449,12 @@ pub const Engine = struct {
             while (n_it.next()) |entry| {
                 _ = try engine.all_norms.getOrPutValue(allocator, entry.key_ptr.*, entry.value_ptr.*);
             }
+        }
+
+        if (config.salvage) {
+            // Nothing is ever written to it.
+            engine.wal_writer = .{ .io = io, .file = undefined, .allocator = allocator, .offset = 0 };
+            return engine;
         }
 
         // Open WAL for appends and size queries. Windows stat requires read access.
@@ -502,7 +518,7 @@ pub const Engine = struct {
             self.pending_flush = null;
         }
         self.wal_writer.deinit();
-        self.wal_file.close(self.io);
+        if (!self.salvage) self.wal_file.close(self.io);
         self.wal_dir.close(self.io);
 
         for (self.segments.items) |*seg_reader| {
@@ -527,7 +543,61 @@ pub const Engine = struct {
             reader.deinit();
             return error.InvalidData;
         }
+        // Otherwise the first search does it, and fails. Here the segment can
+        // still be left out.
+        if (self.salvage) reader.verifyPostings() catch |err| {
+            reader.deinit();
+            return err;
+        };
         return reader;
+    }
+
+    /// With `missing_ok`, a directory without the files the engine looks for
+    /// stands in for one that is not there.
+    fn openSubDir(io: std.Io, base: std.Io.Dir, name: []const u8, missing_ok: bool) !std.Io.Dir {
+        return base.openDir(io, name, .{}) catch |err| {
+            if (err != error.FileNotFound or !missing_ok) return err;
+            return base.openDir(io, ".", .{});
+        };
+    }
+
+    fn hasSegment(self: *Engine, id: u64) !bool {
+        var name_buf: [32]u8 = undefined;
+        const name = std.fmt.bufPrint(&name_buf, "seg_{d}", .{id}) catch unreachable;
+        self.seg_dir.access(self.io, name, .{}) catch |err| {
+            if (err == error.FileNotFound) return false;
+            return err;
+        };
+        return true;
+    }
+
+    /// The manifest of the first or of the second flush is not there. Either
+    /// the flush was interrupted before it, and the log still holds all that
+    /// is in its segment, or the manifest is lost: then opening would drop
+    /// that segment and the next flush overwrite it (SONNY-8470).
+    fn checkFirstFlushes(self: *Engine) !void {
+        const counter = self.current_manifest.counter;
+        // Later segments come from later flushes.
+        var dir = try self.seg_dir.openDir(self.io, ".", .{ .iterate = true });
+        defer dir.close(self.io);
+        var it = dir.iterate();
+        while (try it.next(self.io)) |entry| {
+            if (!std.mem.startsWith(u8, entry.name, "seg_")) continue;
+            const id = std.fmt.parseInt(u64, entry.name["seg_".len..], 10) catch continue;
+            if (id > counter + 1) return error.ManifestCorrupt;
+        }
+        if (!try self.hasSegment(counter + 1)) return;
+        if (self.memtable.total_docs == 0 and self.memtable.tombstones.count() == 0) return error.ManifestCorrupt;
+        var reader = segment.SegmentReader.initWithAead(self.io, self.allocator, self.seg_dir, counter + 1, self.aead_key) catch |err| {
+            // The interrupted flush had not finished it.
+            if (isSegmentDamage(err) or err == error.AuthenticationFailed) return;
+            return err;
+        };
+        defer reader.deinit();
+        var docs = reader.norms.keyIterator();
+        while (docs.next()) |id| if (!self.memtable.seen_docs.contains(id.*)) return error.ManifestCorrupt;
+        var deleted = reader.tombstones.keyIterator();
+        while (deleted.next()) |id| if (!self.memtable.tombstones.contains(id.*)) return error.ManifestCorrupt;
     }
 
     /// Whether `err` is about what the files of a segment hold. Out of memory
@@ -799,6 +869,8 @@ pub const Engine = struct {
         // their txn_id must never be reissued either (GSP-3 follow-up). Replay runs single-threaded
         // inside init, so plain load+store is safe; atomics for consistency.
         const heal_txn = @max(max_seen_txn, reader.max_skipped_txn);
+        // No index gets there. Counting on from it would overflow.
+        if (heal_txn > limits.MAX_COUNTER) return error.WalCorrupted;
         if (heal_txn >= self.next_txn_id.load(.monotonic)) {
             self.next_txn_id.store(heal_txn + 1, .monotonic);
         }

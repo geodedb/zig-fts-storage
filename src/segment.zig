@@ -669,7 +669,8 @@ pub const SegmentReader = struct {
     /// Check postings.bin against its checksum before anything is read from
     /// it: once, on first use rather than at open, which would read every
     /// segment in full. Legacy segments have no checksum (SONNY-8470).
-    fn verifyPostings(self: *SegmentReader) !void {
+    pub fn verifyPostings(self: *SegmentReader) !void {
+        if (self.postings_data != null or self.file_format != .enveloped) return;
         if (self.postings_verified.load(.acquire)) return;
         const size = (try self.postings_file.stat(self.io)).size;
         if (size < 12) return error.Incomplete;
@@ -730,7 +731,7 @@ pub const SegmentReader = struct {
             // init (WRK-033) so we do not pay an openDir + openFile + close
             // per query (PERF-0005, PERF-0007). The buffer is owned by the
             // iterator because postings.bin is not memory-resident.
-            if (self.file_format == .enveloped) try self.verifyPostings();
+            try self.verifyPostings();
             const owned_data = try self.allocator.alloc(u8, postings_len_usize);
             errdefer self.allocator.free(owned_data);
             var index: usize = 0;

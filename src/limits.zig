@@ -72,3 +72,7 @@ pub const DEFAULT_MEMTABLE_FLUSH_THRESHOLD_DOCS: u64 = 65536;
 test {
     _ = MAX_MANIFEST_BYTES;
 }
+
+/// Highest transaction id and flush counter accepted from a file. The rest of
+/// the range is there so that counting on cannot overflow (SONNY-8470).
+pub const MAX_COUNTER: u64 = (1 << 63) - 1;

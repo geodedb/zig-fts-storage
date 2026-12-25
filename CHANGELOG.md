@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A log record whose length cannot be right no longer hides later writes of an earlier version; the open returns `WalCorrupted`. Before going back to an earlier version, flush and close the index; see docs/README.md (SONNY-8470).
 - A document whose text looks like a log record is never taken for one after an interrupted write (SONNY-8470).
 - A short read of the log is not taken for its end (SONNY-8470).
+- `EngineConfig.salvage` also leaves out segments with damaged postings, and changes no file (SONNY-8470).
+- A missing manifest is `ManifestCorrupt` when the index has a segment that the other one does not name. Counters that cannot be right are an error as well (SONNY-8470).
 
 ## [0.1.7] - 2026-12-14
 
