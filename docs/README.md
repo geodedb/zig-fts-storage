@@ -39,6 +39,15 @@ Their documents are not found, and documents that were deleted can be found
 again. Such an engine refuses every write (`SalvageReadOnly`), and the option
 does not apply to a segment that fails authentication.
 
+### Changing versions
+
+- Before an upgrade from version 0.1.7 or earlier, call `flush()` and close the
+  index. The log is empty then, and an interrupted batch cannot be in it.
+- Before going back to an earlier version, do the same. An earlier version can
+  read the log, but its writes do not carry this log's number. If a record before
+  them is damaged later in a way that makes it look longer, they are taken for a
+  part of it and are cut off with it.
+
 ### Segments that were set aside
 
 Up to version 0.1.7, an engine with an encryption key renamed a segment it
