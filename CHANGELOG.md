@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A segment that cannot be opened is always an error, and no file is renamed. The new option `EngineConfig.salvage` (off by default) opens read-only without damaged or missing segments and lists them in `Engine.left_out`; it never leaves out one that fails authentication. An index in which an earlier version set segments aside (`seg_<id>.corrupt`) opens with `SegmentQuarantined`; docs/README.md says how to go back (SONNY-8470).
 - An interrupted last write no longer keeps an index with an HMAC key from opening (SONNY-8470).
+- `indexDocument` and `indexDocumentBatch` refuse the id of a deleted document with `DocumentDeleted`, before anything is written; until now the call succeeded and the document was never found. Logs of earlier versions open as before (SONNY-8470).
 
 ## [0.1.7] - 2026-12-14
 

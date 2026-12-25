@@ -203,3 +203,57 @@ test "SONNY-8470: a wrong HMAC key, or a bad tag before a later write, is an err
     defer alloc.free(after);
     try testing.expectEqualSlices(u8, before, after);
 }
+
+test "SONNY-8470: the id of a deleted document is refused before anything is logged" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for (0..3) |round| {
+        const eng = try Engine.init(io, alloc, tmp.dir);
+        defer eng.deinit();
+        if (round == 0) {
+            try eng.indexDocument(1, &doc("t"));
+            try eng.deleteDocument(1);
+        }
+        const offset = eng.wal_writer.offset;
+        const txn = eng.next_txn_id.load(.monotonic);
+        try testing.expectError(error.DocumentDeleted, eng.indexDocument(1, &doc("t")));
+        try testing.expectError(error.DocumentDeleted, eng.indexDocumentBatch(&.{
+            .{ .doc_id = 9, .terms = &doc("t") },
+            .{ .doc_id = 1, .terms = &doc("t") },
+        }));
+        try testing.expectEqual(offset, eng.wal_writer.offset);
+        try testing.expectEqual(txn, eng.next_txn_id.load(.monotonic));
+        try testing.expectEqual(@as(usize, 0), try hits(eng, "t", 1));
+        try testing.expectEqual(@as(usize, 0), try hits(eng, "t", 9));
+        // The second round reads the delete from the log, the third from the segment.
+        if (round == 1) {
+            try eng.indexDocument(2, &doc("t"));
+            try eng.flush();
+        }
+    }
+}
+
+test "SONNY-8470: a log of an earlier version that indexes a deleted document again opens as before" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    {
+        const eng = try Engine.init(io, alloc, tmp.dir);
+        defer eng.deinit();
+        try eng.indexDocument(1, &doc("t"));
+        try eng.deleteDocument(1);
+        const txn = eng.next_txn_id.load(.monotonic);
+        try eng.wal_writer.append(.{ .record_type = .begin, .txn_id = txn });
+        // Term "t" at position 1.
+        try eng.wal_writer.append(.{ .record_type = .index_doc, .txn_id = txn, .doc_id = 1, .payload = &.{ 1, 0, 't', 1, 0, 1 } });
+        try eng.wal_writer.append(.{ .record_type = .commit, .txn_id = txn });
+        try eng.indexDocument(2, &doc("t"));
+    }
+    for (0..2) |_| {
+        const eng = try Engine.init(io, alloc, tmp.dir);
+        defer eng.deinit();
+        try testing.expectEqual(@as(usize, 0), try hits(eng, "t", 1));
+        try testing.expectEqual(@as(usize, 1), try hits(eng, "t", 2));
+        try testing.expect(eng.all_tombstones.contains(1));
+        try eng.flush();
+    }
+}

@@ -26,6 +26,7 @@ full-text search, written in pure Zig.
 | `HmacMismatch` (open) | The HMAC key is wrong, or a manifest or a log record with a later write after it is damaged. Nothing was changed | Open with the right key; if it was right, rebuild the index |
 | `AuthenticationFailed` (open) | The encryption key is wrong, or a segment file is damaged. Nothing was changed | Open with the right key; if it was right, rebuild the index |
 | `SegmentQuarantined` (open) | An earlier version renamed a segment to `segments/seg_<id>.corrupt` and went on without it. The log names each one | See below |
+| `DocumentDeleted` (index) | The id was deleted. Nothing was written | Index the document under a new id. An id can be accepted again after `compact` has removed the deleted document, so do not rely on the error to find reused ids |
 
 To rebuild, move the index directory away, open an engine on a new, empty one
 and index every document again from its source.
