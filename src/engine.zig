@@ -569,6 +569,12 @@ pub const Engine = struct {
         if (self.reopen_required) return error.ReopenRequired;
     }
 
+    /// A delete hides every document of that id, whenever it was indexed, so
+    /// a new one would be acknowledged and never found.
+    fn checkNotDeleted(self: *const Engine, doc_id: u64) !void {
+        if (self.all_tombstones.contains(doc_id)) return error.DocumentDeleted;
+    }
+
     fn loadManifest(
         io: std.Io,
         allocator: Allocator,
@@ -894,6 +900,9 @@ pub const Engine = struct {
     /// automatic flush that fails after the write is logged, not returned;
     /// the next write tries it again first and returns its error if it
     /// fails again, without having written anything (SONNY-8470).
+    ///
+    /// A document id is used once: after `deleteDocument` it is refused with
+    /// `error.DocumentDeleted`, before anything is written.
     pub fn indexDocument(self: *Engine, doc_id: u64, terms: []const TermPosting) !void {
         // Phase B2: acquire writer lock; multi-reader/single-writer guarantees
         // search-side iterators see consistent engine state for their full
@@ -915,6 +924,8 @@ pub const Engine = struct {
                 if (t.positions[i] < t.positions[i - 1]) return error.PositionsNotMonotonic;
             }
         }
+
+        try self.checkNotDeleted(doc_id);
 
         // Before the claim: a flush covers every id claimed so far.
         try self.flushBeforeWrite();
@@ -1055,6 +1066,7 @@ pub const Engine = struct {
                     if (t.positions[i] < t.positions[i - 1]) return error.PositionsNotMonotonic;
                 }
             }
+            try self.checkNotDeleted(d.doc_id);
         }
 
         try self.flushBeforeWrite();

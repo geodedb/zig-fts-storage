@@ -53,6 +53,8 @@ pub const EngineError = error{
     SegmentQuarantined,
     /// The engine was opened with `EngineConfig.salvage` (SONNY-8470).
     SalvageReadOnly,
+    /// The id was deleted and cannot be used again (SONNY-8470).
+    DocumentDeleted,
     EmptyTerm,
     TermTooLong,
     PositionCountTooLarge,
