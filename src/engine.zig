@@ -695,8 +695,8 @@ pub const Engine = struct {
         // SEC-EXT-0211, SEC-EXT-0212). InvalidData (unknown record type) is
         // skipped for forward-compat so a newer record type doesn't brick
         // rollback to an older binary. HMAC mismatch (SEC-02, SEC-EXT-0401)
-        // is the one error that must NOT be swallowed: a wrong key or a
-        // tampered WAL has to surface, not be silently dropped.
+        // must NOT be swallowed: a wrong key or a tampered WAL has to surface,
+        // not be silently dropped. The one exception is the last write.
         //
         // Memory note: this currently buffers every record. For v0.1 the
         // per-record cap (10 MiB) × bounded WAL length is acceptable;
@@ -743,6 +743,14 @@ pub const Engine = struct {
                         std.log.warn("fts-storage: the log is damaged at byte {d} ({s}) and a later write follows; it was not modified", .{ reader.consumed, @errorName(err) });
                         return error.WalCorrupted;
                     }
+                    break;
+                },
+                // An interrupted write can leave a record without its tag. It
+                // is the end of the log only if the key is known to be right
+                // and no later write follows (SONNY-8470).
+                error.HmacMismatch => {
+                    const key_proven = reader.consumed > 0 or self.current_manifest.counter > 0;
+                    if (!key_proven or try reader.laterWriteFollows(@max(max_seen_txn, reader.max_skipped_txn))) return err;
                     break;
                 },
                 error.InvalidData => continue,

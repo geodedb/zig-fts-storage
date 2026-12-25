@@ -23,6 +23,7 @@ full-text search, written in pure Zig.
 | `ManifestCorrupt` (open) | Both manifests are damaged, or the newest one is and the other lacks the last flush | Rebuild the index |
 | `WalCorrupted` (open) | A damaged log record with a later write after it; the log was not changed | Rebuild the index |
 | `ChecksumMismatch` (open, search, compact) | A segment file is damaged | Rebuild the index |
+| `HmacMismatch` (open) | The HMAC key is wrong, or a manifest or a log record with a later write after it is damaged. Nothing was changed | Open with the right key; if it was right, rebuild the index |
 | `AuthenticationFailed` (open) | The encryption key is wrong, or a segment file is damaged. Nothing was changed | Open with the right key; if it was right, rebuild the index |
 | `SegmentQuarantined` (open) | An earlier version renamed a segment to `segments/seg_<id>.corrupt` and went on without it. The log names each one | See below |
 
