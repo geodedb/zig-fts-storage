@@ -54,6 +54,10 @@ pub const TermIterator = struct {
     auth_filter: ?AuthFilter = null,
     auth_ctx: ?*anyopaque = null,
 
+    /// Whether `deinit` releases the engine's lock. The iterators inside of a
+    /// `PhraseIterator` run under its lock.
+    owns_lock: bool = false,
+
     /// A single (doc_id, positions, score) match yielded by `TermIterator`.
     ///
     /// HIGHLIGHTING (GAP-0002): `positions` is the authoritative highlight
@@ -94,6 +98,9 @@ pub const TermIterator = struct {
         score: f32,
     };
 
+    /// The iterator holds the engine's lock shared until `deinit`. A thread that
+    /// has one must not create another iterator, nor write to the engine: with
+    /// a writer waiting on another thread, neither would go on (SONNY-8470).
     pub fn init(allocator: Allocator, eng: *engine.Engine, term: []const u8) !TermIterator {
         return initWithAuth(allocator, eng, term, null, null);
     }
@@ -108,9 +115,7 @@ pub const TermIterator = struct {
         auth_filter: ?AuthFilter,
         auth_ctx: ?*anyopaque,
     ) !TermIterator {
-        // Validate inputs at the API boundary (SEC-EXT-0101, 0102).
-        if (term.len == 0) return error.EmptyTerm;
-        if (term.len > limits.MAX_TERM_LEN) return error.TermTooLong;
+        try checkTerm(term);
 
         // Phase B2 (PERF-0009): grab the engine's rw-lock shared. Held for
         // the iterator's lifetime so segments/memtable/norms references
@@ -120,7 +125,26 @@ pub const TermIterator = struct {
         // TermIterator.deinit.
         eng.rw_lock.lockSharedUncancelable(eng.io);
         errdefer eng.rw_lock.unlockShared(eng.io);
+        var it = try initLocked(allocator, eng, term, auth_filter, auth_ctx);
+        it.owns_lock = true;
+        return it;
+    }
 
+    /// Validate inputs at the API boundary (SEC-EXT-0101, 0102).
+    fn checkTerm(term: []const u8) !void {
+        if (term.len == 0) return error.EmptyTerm;
+        if (term.len > limits.MAX_TERM_LEN) return error.TermTooLong;
+    }
+
+    /// The caller holds the engine's lock shared for as long as the iterator
+    /// lives, and has checked `term`.
+    fn initLocked(
+        allocator: Allocator,
+        eng: *engine.Engine,
+        term: []const u8,
+        auth_filter: ?AuthFilter,
+        auth_ctx: ?*anyopaque,
+    ) !TermIterator {
         var seg_iters: std.ArrayListUnmanaged(segment.SegmentReader.PostingIterator) = .empty;
         errdefer {
             for (seg_iters.items) |*iter| iter.deinit();
@@ -137,10 +161,12 @@ pub const TermIterator = struct {
         // time pre-compaction in this minimum-viable engine) — this is good
         // enough for relative ranking.
         var df_total: u64 = 0;
+        try seg_iters.ensureTotalCapacity(allocator, eng.segments.items.len);
+        try seg_refs.ensureTotalCapacity(allocator, eng.segments.items.len);
         for (eng.segments.items) |*seg| {
             if (try seg.search(term)) |posting_iter| {
-                try seg_iters.append(allocator, posting_iter);
-                try seg_refs.append(allocator, seg);
+                seg_iters.appendAssumeCapacity(posting_iter);
+                seg_refs.appendAssumeCapacity(seg);
                 if (seg.dictionary.get(term)) |entry| {
                     df_total += entry.df;
                 }
@@ -173,7 +199,7 @@ pub const TermIterator = struct {
         self.seg_refs.deinit(self.allocator);
         // Release the engine reader lock acquired in init/initWithAuth
         // (Phase B2, PERF-0009).
-        self.eng.rw_lock.unlockShared(self.eng.io);
+        if (self.owns_lock) self.eng.rw_lock.unlockShared(self.eng.io);
     }
 
     fn isDeleted(self: *TermIterator, doc_id: u64) bool {
@@ -305,6 +331,8 @@ pub const PhraseIterator = struct {
     slop: u32,
     allocator: Allocator,
 
+    /// Holds the engine's lock shared until `deinit`, once for all terms; see
+    /// `TermIterator.init` for what the thread must not do meanwhile.
     pub fn init(
         allocator: Allocator,
         eng: *engine.Engine,
@@ -328,6 +356,13 @@ pub const PhraseIterator = struct {
         auth_ctx: ?*anyopaque,
     ) !PhraseIterator {
         if (terms.len == 0) return error.EmptyTerm;
+        for (terms) |t| try TermIterator.checkTerm(t);
+
+        // Once for all terms and for the iterators of `next()`: a second
+        // shared lock waits behind a waiting writer, which waits for the first
+        // (SONNY-8470).
+        eng.rw_lock.lockSharedUncancelable(eng.io);
+        errdefer eng.rw_lock.unlockShared(eng.io);
 
         const iters = try allocator.alloc(TermIterator, terms.len);
         // Track how many iterators were successfully initialized so the
@@ -347,9 +382,9 @@ pub const PhraseIterator = struct {
             // only at the lead keeps a single check per candidate doc and
             // matches the post-filter semantics of TermIterator.
             if (i == 0) {
-                iters[i] = try TermIterator.initWithAuth(allocator, eng, t, auth_filter, auth_ctx);
+                iters[i] = try TermIterator.initLocked(allocator, eng, t, auth_filter, auth_ctx);
             } else {
-                iters[i] = try TermIterator.init(allocator, eng, t);
+                iters[i] = try TermIterator.initLocked(allocator, eng, t, null, null);
             }
             initialized = i + 1;
         }
@@ -365,6 +400,7 @@ pub const PhraseIterator = struct {
     pub fn deinit(self: *PhraseIterator) void {
         for (self.term_iters) |*it| it.deinit();
         self.allocator.free(self.term_iters);
+        self.eng.rw_lock.unlockShared(self.eng.io);
     }
 
     pub fn next(self: *PhraseIterator) !?TermIterator.Match {
@@ -399,7 +435,7 @@ pub const PhraseIterator = struct {
             // line cursor (which the outer next() may consume later, though
             // in this minimum-viable design only iter[0]'s cursor is
             // load-bearing).
-            var it = try TermIterator.init(self.allocator, self.eng, term);
+            var it = try TermIterator.initLocked(self.allocator, self.eng, term, null, null);
             defer it.deinit();
 
             var found = false;
