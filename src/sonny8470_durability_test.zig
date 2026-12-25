@@ -125,3 +125,81 @@ test "SONNY-8470: salvage does not open with a wrong key or segments that were s
     try tmp.dir.rename("segments/seg_1", tmp.dir, "segments/seg_1.corrupt", io);
     try expectOpenError(error.SegmentQuarantined, tmp.dir, .{ .aead_key = aead_key, .salvage = true });
 }
+
+const hmac_key = "test-hmac-key-32-bytes-padding!!";
+const log_path = helpers.log_path;
+/// Of a log record without payload, with its HMAC.
+const tagged_len = 25 + tag_len;
+const tag_len = 32;
+
+fn zero(dir: std.Io.Dir, path: []const u8, at: u64, comptime len: usize) !void {
+    const f = try dir.openFile(io, path, .{ .mode = .read_write });
+    defer f.close(io);
+    try f.writePositionalAll(io, &[_]u8{0} ** len, at);
+}
+
+fn readLog(dir: std.Io.Dir) ![]u8 {
+    return dir.readFileAlloc(io, log_path, alloc, .unlimited);
+}
+
+test "SONNY-8470: an interrupted last write is dropped with an HMAC key too" {
+    // The tag that did not reach the disk: of BEGIN, the document, COMMIT.
+    for (0..3) |which| for ([_]bool{ false, true }) |flushed| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var start: u64 = 0;
+        var end: u64 = 0;
+        {
+            const eng = try Engine.initWithConfig(io, alloc, tmp.dir, .{ .hmac_key = hmac_key });
+            defer eng.deinit();
+            try eng.indexDocument(1, &doc("t"));
+            if (flushed) try eng.flush();
+            start = eng.wal_writer.offset;
+            try eng.indexDocument(2, &doc("t"));
+            end = eng.wal_writer.offset;
+        }
+        try zero(tmp.dir, log_path, switch (which) {
+            0 => start + tagged_len - tag_len,
+            1 => end - tagged_len - tag_len,
+            else => end - tag_len,
+        }, tag_len);
+        for (0..2) |round| {
+            const eng = try Engine.initWithConfig(io, alloc, tmp.dir, .{ .hmac_key = hmac_key });
+            defer eng.deinit();
+            try testing.expectEqual(@as(usize, 1), try hits(eng, "t", 1));
+            try testing.expectEqual(round, try hits(eng, "t", 2));
+            if (round == 0) try eng.indexDocument(2, &doc("t"));
+        }
+    };
+}
+
+test "SONNY-8470: a wrong HMAC key, or a bad tag before a later write, is an error and leaves the log alone" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var first: u64 = 0;
+    {
+        const eng = try Engine.initWithConfig(io, alloc, tmp.dir, .{ .hmac_key = hmac_key });
+        defer eng.deinit();
+        try eng.indexDocument(1, &doc("t"));
+        first = eng.wal_writer.offset;
+    }
+    // One write only: nothing in the log or a manifest proves the key.
+    const single = try readLog(tmp.dir);
+    defer alloc.free(single);
+    try expectOpenError(error.HmacMismatch, tmp.dir, .{ .hmac_key = "another-key-of-the-same-length!!" });
+    const after_single = try readLog(tmp.dir);
+    defer alloc.free(after_single);
+    try testing.expectEqualSlices(u8, single, after_single);
+    {
+        const eng = try Engine.initWithConfig(io, alloc, tmp.dir, .{ .hmac_key = hmac_key });
+        defer eng.deinit();
+        try eng.indexDocument(2, &doc("t"));
+    }
+    try zero(tmp.dir, log_path, first - tag_len, tag_len);
+    const before = try readLog(tmp.dir);
+    defer alloc.free(before);
+    try expectOpenError(error.HmacMismatch, tmp.dir, .{ .hmac_key = hmac_key });
+    const after = try readLog(tmp.dir);
+    defer alloc.free(after);
+    try testing.expectEqualSlices(u8, before, after);
+}
