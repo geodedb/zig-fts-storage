@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A short read of the log is not taken for its end (SONNY-8470).
 - `EngineConfig.salvage` also leaves out segments with damaged postings, and changes no file (SONNY-8470).
 - A missing manifest is `ManifestCorrupt` when the index has a segment that the other one does not name. Counters that cannot be right are an error as well (SONNY-8470).
+- The new option `EngineConfig.cut_damaged_log` (off by default) opens an index with a damaged log without what follows the damage. It keeps a copy of the log; see docs/README.md (SONNY-8470).
 
 ## [0.1.7] - 2026-12-14
 

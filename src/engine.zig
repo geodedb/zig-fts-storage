@@ -81,6 +81,15 @@ pub const EngineConfig = struct {
     /// that cannot be authenticated is never left out: the key may be wrong.
     /// Without a key, encrypted segments look damaged (SONNY-8470).
     salvage: bool = false,
+
+    /// Open an index whose log is damaged (`error.WalCorrupted`, or
+    /// `error.HmacMismatch` where the key is known to be right) without what
+    /// follows the damage: acknowledged writes can be lost. First the log is
+    /// copied to `wal/fts.wal.<random>.damaged`, unless `salvage` is set, which
+    /// leaves the log as it is. For one open, after making sure that the damage
+    /// is an interrupted batch of an earlier version, or that the documents
+    /// can be indexed again (SONNY-8470).
+    cut_damaged_log: bool = false,
 };
 
 /// A segment that `EngineConfig.salvage` left out, and why.
@@ -419,7 +428,7 @@ pub const Engine = struct {
         // Replay WAL. The returned offset is the end of the last valid
         // record; anything beyond it is a torn tail from the crash.
         var begin_tag: ?u64 = null;
-        const wal_valid_bytes = try engine.replayWal(&begin_tag);
+        const wal_valid_bytes = try engine.replayWal(&begin_tag, config.cut_damaged_log);
         if (one_missing and !damaged and !second_flush) try engine.checkFirstFlushes();
 
         // Build the engine-wide aggregated tombstone set so isDeleted is O(1)
@@ -758,7 +767,8 @@ pub const Engine = struct {
     /// everything past it is a torn tail that future appends must overwrite,
     /// or replay will never reach them (GSP-2).
     /// `begin_tag` is set to the log's (`WalReader.begin_tag`).
-    fn replayWal(self: *Engine, begin_tag: *?u64) !u64 {
+    /// `accept_cut`: `EngineConfig.cut_damaged_log`.
+    fn replayWal(self: *Engine, begin_tag: *?u64, accept_cut: bool) !u64 {
         // SEC-EXT-0301: O_NOFOLLOW on the WAL — an attacker with write access
         // to the wal/ directory must not be able to redirect replay through a
         // symlink.
@@ -826,8 +836,11 @@ pub const Engine = struct {
                 => {
                     // Cutting here would drop acknowledged writes (SONNY-8470).
                     if (try reader.laterWriteFollows(@max(max_seen_txn, reader.max_skipped_txn))) {
-                        std.log.warn("fts-storage: the log is damaged at byte {d} ({s}) and a later write follows; it was not modified", .{ reader.consumed, @errorName(err) });
-                        return error.WalCorrupted;
+                        if (!accept_cut) {
+                            std.log.warn("fts-storage: the log is damaged at byte {d} ({s}) and a later write follows; it was not modified", .{ reader.consumed, @errorName(err) });
+                            return error.WalCorrupted;
+                        }
+                        try self.keepDamagedLog(file, reader.consumed);
                     }
                     break;
                 },
@@ -836,7 +849,11 @@ pub const Engine = struct {
                 // and no later write follows (SONNY-8470).
                 error.HmacMismatch => {
                     const key_proven = reader.consumed > 0 or self.current_manifest.counter > 0;
-                    if (!key_proven or try reader.laterWriteFollows(@max(max_seen_txn, reader.max_skipped_txn))) return err;
+                    if (!key_proven) return err;
+                    if (try reader.laterWriteFollows(@max(max_seen_txn, reader.max_skipped_txn))) {
+                        if (!accept_cut) return err;
+                        try self.keepDamagedLog(file, reader.consumed);
+                    }
                     break;
                 },
                 error.InvalidData => continue,
@@ -911,6 +928,34 @@ pub const Engine = struct {
 
         begin_tag.* = reader.begin_tag;
         return reader.consumed;
+    }
+
+    /// `EngineConfig.cut_damaged_log`: copy the log before it is cut at `at`.
+    fn keepDamagedLog(self: *Engine, log: std.Io.File, at: u64) !void {
+        if (self.salvage) {
+            std.log.warn("fts-storage: the log is damaged at byte {d} and is read up to there; later writes follow", .{at});
+            return;
+        }
+        var random: [8]u8 = undefined;
+        // fips-exempt: non-security — a file name that is not in use.
+        self.io.random(&random);
+        var name_buf: [40]u8 = undefined;
+        const name = std.fmt.bufPrint(&name_buf, "fts.wal.{x}.damaged", .{&random}) catch unreachable;
+        const copy = try self.wal_dir.createFile(self.io, name, .{ .exclusive = true, .permissions = utils.fileMode(0o600) });
+        defer copy.close(self.io);
+        errdefer self.wal_dir.deleteFile(self.io, name) catch {};
+        const buf = try self.allocator.alloc(u8, 64 * 1024);
+        defer self.allocator.free(buf);
+        var offset: u64 = 0;
+        while (true) {
+            const got = try log.readPositionalAll(self.io, buf, offset);
+            try copy.writePositionalAll(self.io, buf[0..got], offset);
+            offset += got;
+            if (got < buf.len) break;
+        }
+        try copy.sync(self.io);
+        try utils.syncDir(self.io, self.wal_dir);
+        std.log.warn("fts-storage: the log is damaged at byte {d}; it is cut there, and wal/{s} keeps all of it", .{ at, name });
     }
 
     fn applyIndexDocPayload(

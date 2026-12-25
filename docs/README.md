@@ -21,7 +21,7 @@ full-text search, written in pure Zig.
 |---|---|---|
 | `ReopenRequired` (any write, flush, compact) | An earlier write failed in a way that only a reopen puts right. Searches keep working | Check the disk, `deinit`, `init` again |
 | `ManifestCorrupt` (open) | Both manifests are damaged, or the newest one is damaged or missing and the other lacks the last flush | If the index was copied, copy it again in full. Otherwise rebuild it |
-| `WalCorrupted` (open) | A damaged log record with a later write after it; the log was not changed | Rebuild the index |
+| `WalCorrupted` (open) | A damaged log record with a later write after it; the log was not changed | See below |
 | `ChecksumMismatch` (open, search, compact) | A segment file is damaged | Rebuild the index |
 | `HmacUnavailable` (open, write) | The crypto module could not compute an HMAC. That says nothing about the data. Nothing was changed | Check the crypto module, then try again |
 | `HmacMismatch` (open) | The HMAC key is wrong, or a manifest or a log record with a later write after it is damaged. Nothing was changed | Open with the right key; if it was right, rebuild the index |
@@ -39,6 +39,25 @@ Their documents are not found, and documents that were deleted can be found
 again. Such an engine refuses every write (`SalvageReadOnly`) and changes
 nothing on the disk. The option does not apply to a segment that fails
 authentication.
+
+### A damaged log
+
+`WalCorrupted`, or `HmacMismatch` with the right key, means that a write was
+damaged after it was acknowledged, or that power failed while a version up to
+0.1.7 was writing a batch, which looks the same. In the second case nothing that
+was acknowledged is damaged. To go on without a rebuild:
+
+1. Open the index once with `EngineConfig.cut_damaged_log`. The log is copied to
+   `wal/fts.wal.<random>.damaged`, then everything from the damage on is cut
+   off. The message in the program's log names the copy.
+2. Index every document again that was indexed, and delete every one again that
+   was deleted, since the last flush, unless the damage is known to be an
+   interrupted batch.
+3. Open the index without the option from then on. Remove the copy when it is
+   no longer needed.
+
+Together with `salvage` the option changes nothing on the disk: the log is read
+up to the damage.
 
 ### Changing versions
 
