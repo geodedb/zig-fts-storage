@@ -128,6 +128,63 @@ test "SONNY-8470: a document whose text looks like a log record is never taken f
     }
 }
 
+test "SONNY-8470: a damaged log is only cut on request, and a copy of it is kept" {
+    for ([_]?[]const u8{ null, "test-hmac-key-32-bytes-padding!!" }) |key| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var ends: [3]u64 = undefined;
+        {
+            const eng = try Engine.initWithConfig(io, alloc, tmp.dir, .{ .hmac_key = key });
+            defer eng.deinit();
+            for (&ends, 1..) |*end, id| {
+                try eng.indexDocument(id, &doc("t"));
+                end.* = eng.wal_writer.offset;
+            }
+        }
+        // The last byte of the second write.
+        try helpers.flip(tmp.dir, log_path, ends[1] - 1);
+        const damaged = try readLog(tmp.dir);
+        defer alloc.free(damaged);
+        try testing.expect(!(engine.EngineConfig{}).cut_damaged_log);
+        try expectOpenError(if (key == null) error.WalCorrupted else error.HmacMismatch, tmp.dir, .{ .hmac_key = key });
+        if (key != null) {
+            const before = try listing(tmp.dir);
+            defer alloc.free(before);
+            // Nothing in the log fits: the key may be wrong.
+            try expectOpenError(error.HmacMismatch, tmp.dir, .{ .hmac_key = "another-key-of-the-same-length!!", .cut_damaged_log = true });
+            const after = try listing(tmp.dir);
+            defer alloc.free(after);
+            try testing.expectEqualStrings(before, after);
+        }
+        {
+            const eng = try Engine.initWithConfig(io, alloc, tmp.dir, .{ .hmac_key = key, .cut_damaged_log = true });
+            defer eng.deinit();
+            try testing.expectEqual(@as(usize, 1), try hits(eng, "t", 1));
+            try testing.expectEqual(@as(usize, 0), try hits(eng, "t", 3));
+            try eng.indexDocument(4, &doc("t"));
+        }
+        // With the option still set, a sound log makes no copy.
+        for ([_]bool{ true, false }) |cut| {
+            const eng = try Engine.initWithConfig(io, alloc, tmp.dir, .{ .hmac_key = key, .cut_damaged_log = cut });
+            defer eng.deinit();
+            for ([_]u64{ 1, 0, 0, 1 }, 1..) |n, id| try testing.expectEqual(n, try hits(eng, "t", id));
+        }
+        var dir = try tmp.dir.openDir(io, "wal", .{ .iterate = true });
+        defer dir.close(io);
+        var copies: usize = 0;
+        var it = dir.iterate();
+        while (try it.next(io)) |e| {
+            if (std.mem.eql(u8, e.name, "fts.wal")) continue;
+            copies += 1;
+            try testing.expect(std.mem.startsWith(u8, e.name, "fts.wal.") and std.mem.endsWith(u8, e.name, ".damaged"));
+            const copy = try dir.readFileAlloc(io, e.name, alloc, .unlimited);
+            defer alloc.free(copy);
+            try testing.expectEqualSlices(u8, damaged, copy);
+        }
+        try testing.expectEqual(@as(usize, 1), copies);
+    }
+}
+
 test "SONNY-8470: salvage finds damaged postings when it opens" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -142,7 +199,7 @@ test "SONNY-8470: salvage finds damaged postings when it opens" {
 }
 
 test "SONNY-8470: salvage changes no file" {
-    const Case = enum { torn, no_log, no_wal_dir, no_segments_dir };
+    const Case = enum { torn, damaged, no_log, no_wal_dir, no_segments_dir };
     for (std.enums.values(Case)) |case| {
         var tmp = testing.tmpDir(.{});
         defer tmp.cleanup();
@@ -157,6 +214,7 @@ test "SONNY-8470: salvage changes no file" {
         defer alloc.free(log);
         switch (case) {
             .torn => try tmp.dir.writeFile(io, .{ .sub_path = log_path, .data = log[0 .. log.len - 1] }),
+            .damaged => try helpers.flip(tmp.dir, log_path, 30),
             .no_log => try tmp.dir.deleteFile(io, log_path),
             .no_wal_dir => try tmp.dir.deleteTree(io, "wal"),
             .no_segments_dir => try tmp.dir.deleteTree(io, "segments"),
@@ -164,7 +222,7 @@ test "SONNY-8470: salvage changes no file" {
         const before = try listing(tmp.dir);
         defer alloc.free(before);
         {
-            const eng = try Engine.initWithConfig(io, alloc, tmp.dir, .{ .salvage = true });
+            const eng = try Engine.initWithConfig(io, alloc, tmp.dir, .{ .salvage = true, .cut_damaged_log = case == .damaged });
             defer eng.deinit();
             try testing.expectEqual(@as(usize, @intFromBool(case != .no_segments_dir)), try hits(eng, "t", 1));
             try testing.expectEqual(@as(usize, @intFromBool(case == .torn or case == .no_segments_dir)), try hits(eng, "t", 2));
