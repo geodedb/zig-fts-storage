@@ -1181,9 +1181,14 @@ pub const Engine = struct {
 
     /// Take a write that failed out of the log. Its records would otherwise
     /// be replayed although the caller was told it failed, and after a
-    /// failed sync those behind them might not be reachable (SONNY-8470).
+    /// failed sync those behind them might not be reachable. The sync keeps a
+    /// crash from bringing them back (SONNY-8470).
     fn rollbackWal(self: *Engine, offset: u64) void {
         self.wal_writer.rollback(offset) catch {
+            self.reopen_required = true;
+            return;
+        };
+        self.wal_writer.sync() catch {
             self.reopen_required = true;
         };
     }
