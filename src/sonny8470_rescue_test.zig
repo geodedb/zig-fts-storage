@@ -7,6 +7,7 @@
 const std = @import("std");
 const engine = @import("engine.zig");
 const limits = @import("limits.zig");
+const manifest = @import("manifest.zig");
 const wal = @import("wal.zig");
 const helpers = @import("sonny8470_test.zig");
 const durability = @import("sonny8470_durability_test.zig");
@@ -20,6 +21,38 @@ const log_path = helpers.log_path;
 const expectOpenError = durability.expectOpenError;
 const readLog = durability.readLog;
 const io = std.Io.Threaded.global_single_threaded.io();
+
+fn flushed(dir: std.Io.Dir, count: u64) !void {
+    const eng = try Engine.init(io, alloc, dir);
+    defer eng.deinit();
+    for (0..count) |i| {
+        try eng.indexDocument(i + 1, &doc("t"));
+        try eng.flush();
+    }
+}
+
+/// The names and sizes of all files below `dir`, sorted. Owned.
+fn listing(dir: std.Io.Dir) ![]u8 {
+    var walked = try dir.openDir(io, ".", .{ .iterate = true });
+    defer walked.close(io);
+    var walker = try walked.walk(alloc);
+    defer walker.deinit();
+    var lines: std.ArrayList([]u8) = .empty;
+    defer {
+        for (lines.items) |l| alloc.free(l);
+        lines.deinit(alloc);
+    }
+    while (try walker.next(io)) |e| {
+        const size = if (e.kind == .file) (try walked.statFile(io, e.path, .{})).size else 0;
+        try lines.append(alloc, try std.fmt.allocPrint(alloc, "{s} {d}\n", .{ e.path, size }));
+    }
+    std.mem.sort([]u8, lines.items, {}, struct {
+        fn less(_: void, a: []u8, b: []u8) bool {
+            return std.mem.lessThan(u8, a, b);
+        }
+    }.less);
+    return std.mem.concat(alloc, u8, lines.items);
+}
 
 test "SONNY-8470: a log record with a damaged length does not hide later writes of an earlier version" {
     // The length of the first document's record: too long for any record, and
@@ -93,6 +126,169 @@ test "SONNY-8470: a document whose text looks like a log record is never taken f
             try testing.expectEqual(@as(usize, @intFromBool(case == 1)), try hits(eng, "t", 1));
         }
     }
+}
+
+test "SONNY-8470: salvage finds damaged postings when it opens" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try durability.twoSegments(tmp.dir, null);
+    try helpers.flip(tmp.dir, "segments/seg_1/postings.bin", 9);
+    const eng = try Engine.initWithConfig(io, alloc, tmp.dir, .{ .salvage = true });
+    defer eng.deinit();
+    try testing.expectEqual(@as(usize, 1), eng.left_out.items.len);
+    try testing.expectEqual(@as(u64, 1), eng.left_out.items[0].id);
+    try testing.expectEqual(error.ChecksumMismatch, eng.left_out.items[0].err);
+    try testing.expectEqual(@as(usize, 1), try hits(eng, "t", 2));
+}
+
+test "SONNY-8470: salvage changes no file" {
+    const Case = enum { torn, no_log, no_wal_dir, no_segments_dir };
+    for (std.enums.values(Case)) |case| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        {
+            const eng = try Engine.init(io, alloc, tmp.dir);
+            defer eng.deinit();
+            try eng.indexDocument(1, &doc("t"));
+            try eng.flush();
+            for (2..4) |id| try eng.indexDocument(id, &doc("t"));
+        }
+        const log = try readLog(tmp.dir);
+        defer alloc.free(log);
+        switch (case) {
+            .torn => try tmp.dir.writeFile(io, .{ .sub_path = log_path, .data = log[0 .. log.len - 1] }),
+            .no_log => try tmp.dir.deleteFile(io, log_path),
+            .no_wal_dir => try tmp.dir.deleteTree(io, "wal"),
+            .no_segments_dir => try tmp.dir.deleteTree(io, "segments"),
+        }
+        const before = try listing(tmp.dir);
+        defer alloc.free(before);
+        {
+            const eng = try Engine.initWithConfig(io, alloc, tmp.dir, .{ .salvage = true });
+            defer eng.deinit();
+            try testing.expectEqual(@as(usize, @intFromBool(case != .no_segments_dir)), try hits(eng, "t", 1));
+            try testing.expectEqual(@as(usize, @intFromBool(case == .torn or case == .no_segments_dir)), try hits(eng, "t", 2));
+            try testing.expectError(error.SalvageReadOnly, eng.indexDocument(9, &doc("t")));
+        }
+        const after = try listing(tmp.dir);
+        defer alloc.free(after);
+        try testing.expectEqualStrings(before, after);
+    }
+}
+
+test "SONNY-8470: an index without its newest manifest does not open as an older or an empty one" {
+    // The slots that are lost, after how many flushes, with a write after the
+    // last one or without.
+    const Case = struct { flushes: u64, lost: []const []const u8 };
+    for ([_]Case{
+        .{ .flushes = 1, .lost = &.{"manifest.b"} },
+        .{ .flushes = 2, .lost = &.{"manifest.a"} },
+        .{ .flushes = 3, .lost = &.{"manifest.b"} },
+        .{ .flushes = 2, .lost = &.{ "manifest.a", "manifest.b" } },
+        .{ .flushes = 3, .lost = &.{ "manifest.a", "manifest.b" } },
+    }) |case| for ([_]bool{ false, true }) |write_after| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try flushed(tmp.dir, case.flushes);
+        if (write_after) {
+            const eng = try Engine.init(io, alloc, tmp.dir);
+            defer eng.deinit();
+            try eng.indexDocument(50, &doc("t"));
+        }
+        for (case.lost) |name| try tmp.dir.deleteFile(io, name);
+        errdefer std.debug.print("{d} flushes, {d} lost, write after: {}\n", .{ case.flushes, case.lost.len, write_after });
+        const before = try listing(tmp.dir);
+        defer alloc.free(before);
+        try expectOpenError(error.ManifestCorrupt, tmp.dir, .{});
+        const after = try listing(tmp.dir);
+        defer alloc.free(after);
+        try testing.expectEqualStrings(before, after);
+    };
+}
+
+test "SONNY-8470: one damaged manifest and none beside it is not an empty index" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    {
+        const eng = try Engine.init(io, alloc, tmp.dir);
+        defer eng.deinit();
+        for (1..3) |id| {
+            try eng.indexDocument(id, &doc("t"));
+            try eng.flush();
+        }
+        // One segment, seg_3, and manifest.b.
+        try eng.compact();
+    }
+    try tmp.dir.deleteFile(io, "manifest.a");
+    try helpers.flip(tmp.dir, "manifest.b", 9);
+    try expectOpenError(error.ManifestCorrupt, tmp.dir, .{});
+}
+
+test "SONNY-8470: an index opens after a crash before the manifest of a flush was in place" {
+    // The first flush and the second one; the segment complete or not.
+    for ([_]u64{ 0, 1 }) |flushes| for ([_]bool{ true, false }) |complete| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const slot = if (flushes == 0) "manifest.b" else "manifest.a";
+        {
+            const eng = try Engine.init(io, alloc, tmp.dir);
+            defer eng.deinit();
+            if (flushes == 1) {
+                try eng.indexDocument(1, &doc("t"));
+                try eng.flush();
+            }
+            try eng.indexDocument(2, &doc("t"));
+            try eng.deleteDocument(3);
+            const log = try readLog(tmp.dir);
+            defer alloc.free(log);
+            try eng.flush();
+            try tmp.dir.writeFile(io, .{ .sub_path = log_path, .data = log });
+        }
+        try tmp.dir.deleteFile(io, slot);
+        if (!complete) {
+            var name: [64]u8 = undefined;
+            try tmp.dir.deleteFile(io, try std.fmt.bufPrint(&name, "segments/seg_{d}/terms.hash", .{flushes + 1}));
+        }
+        for (0..2) |_| {
+            const eng = try Engine.init(io, alloc, tmp.dir);
+            defer eng.deinit();
+            try testing.expectEqual(@as(usize, @intCast(flushes)), try hits(eng, "t", 1));
+            try testing.expectEqual(@as(usize, 1), try hits(eng, "t", 2));
+            try eng.flush();
+        }
+    };
+}
+
+test "SONNY-8470: new, cleanly closed and never flushed indexes open" {
+    for (0..5) |flushes| for ([_]bool{ false, true }) |write_after| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try flushed(tmp.dir, flushes);
+        for (0..2) |_| {
+            const eng = try Engine.init(io, alloc, tmp.dir);
+            defer eng.deinit();
+            for (0..flushes) |i| try testing.expectEqual(@as(usize, 1), try hits(eng, "t", i + 1));
+            if (write_after and try hits(eng, "t", 50) == 0) try eng.indexDocument(50, &doc("t"));
+        }
+    };
+}
+
+test "SONNY-8470: a counter that cannot go on is damage" {
+    const top = std.math.maxInt(u64);
+    for ([_]manifest.Manifest{ .{ .counter = top }, .{ .counter = 1, .last_checkpoint_lsn = top } }) |m| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try m.writeToFile(io, tmp.dir, "manifest.b", alloc);
+        try expectOpenError(error.ManifestCorrupt, tmp.dir, .{});
+    }
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    {
+        const eng = try Engine.init(io, alloc, tmp.dir);
+        defer eng.deinit();
+        try eng.wal_writer.append(.{ .record_type = .begin, .txn_id = top });
+    }
+    try expectOpenError(error.WalCorrupted, tmp.dir, .{});
 }
 
 var short_vtable: std.Io.VTable = undefined;

@@ -20,7 +20,7 @@ full-text search, written in pure Zig.
 | Error | Meaning | What to do |
 |---|---|---|
 | `ReopenRequired` (any write, flush, compact) | An earlier write failed in a way that only a reopen puts right. Searches keep working | Check the disk, `deinit`, `init` again |
-| `ManifestCorrupt` (open) | Both manifests are damaged, or the newest one is and the other lacks the last flush | Rebuild the index |
+| `ManifestCorrupt` (open) | Both manifests are damaged, or the newest one is damaged or missing and the other lacks the last flush | If the index was copied, copy it again in full. Otherwise rebuild it |
 | `WalCorrupted` (open) | A damaged log record with a later write after it; the log was not changed | Rebuild the index |
 | `ChecksumMismatch` (open, search, compact) | A segment file is damaged | Rebuild the index |
 | `HmacUnavailable` (open, write) | The crypto module could not compute an HMAC. That says nothing about the data. Nothing was changed | Check the crypto module, then try again |
@@ -36,8 +36,9 @@ and index every document again from its source.
 `EngineConfig.salvage` opens an index without the segments that are damaged or
 missing, to go on searching while it is rebuilt. `Engine.left_out` lists them.
 Their documents are not found, and documents that were deleted can be found
-again. Such an engine refuses every write (`SalvageReadOnly`), and the option
-does not apply to a segment that fails authentication.
+again. Such an engine refuses every write (`SalvageReadOnly`) and changes
+nothing on the disk. The option does not apply to a segment that fails
+authentication.
 
 ### Changing versions
 
