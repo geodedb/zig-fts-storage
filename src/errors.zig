@@ -55,6 +55,8 @@ pub const EngineError = error{
     SalvageReadOnly,
     /// The id was deleted and cannot be used again (SONNY-8470).
     DocumentDeleted,
+    /// Replay might not accept the batch after a crash. Split it (SONNY-8470).
+    BatchTooLarge,
     EmptyTerm,
     TermTooLong,
     PositionCountTooLarge,

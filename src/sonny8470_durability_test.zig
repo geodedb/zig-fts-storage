@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const engine = @import("engine.zig");
+const limits = @import("limits.zig");
 const helpers = @import("sonny8470_test.zig");
 
 const testing = std.testing;
@@ -256,4 +257,72 @@ test "SONNY-8470: a log of an earlier version that indexes a deleted document ag
         try testing.expect(eng.all_tombstones.contains(1));
         try eng.flush();
     }
+}
+
+fn setReplayCap(cap: u64) void {
+    engine.test_replay_cap = cap;
+}
+
+test "SONNY-8470: the log is flushed before it is longer than replay accepts" {
+    defer setReplayCap(limits.MAX_WAL_REPLAY_AGGREGATE_BYTES);
+    const term = "x" ** 100;
+    for ([_]bool{ false, true }) |batch| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        setReplayCap(1000);
+        {
+            const eng = try Engine.init(io, alloc, tmp.dir);
+            defer eng.deinit();
+            eng.test_flush_bytes = 500;
+            for (1..31) |id| {
+                if (batch) {
+                    try eng.indexDocumentBatch(&.{.{ .doc_id = id, .terms = &doc(term) }});
+                } else try eng.indexDocument(id, &doc(term));
+                try testing.expect(eng.wal_writer.offset < 1000);
+            }
+        }
+        const eng = try Engine.init(io, alloc, tmp.dir);
+        defer eng.deinit();
+        for (1..31) |id| try testing.expectEqual(@as(usize, 1), try hits(eng, term, id));
+    }
+}
+
+test "SONNY-8470: a batch that replay might not accept is refused before anything is logged" {
+    defer setReplayCap(limits.MAX_WAL_REPLAY_AGGREGATE_BYTES);
+    const term = "x" ** 100;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    setReplayCap(1000);
+    const eng = try Engine.init(io, alloc, tmp.dir);
+    defer eng.deinit();
+    eng.test_flush_bytes = 500;
+    var docs: [5]engine.DocBatch = undefined;
+    for (&docs, 1..) |*d, id| d.* = .{ .doc_id = id, .terms = &doc(term) };
+    try testing.expectError(error.BatchTooLarge, eng.indexDocumentBatch(&docs));
+    try testing.expectEqual(@as(u64, 0), eng.wal_writer.offset);
+    try eng.indexDocumentBatch(docs[0..4]);
+}
+
+test "SONNY-8470: records a manifest covers do not count towards the replay limit" {
+    defer setReplayCap(limits.MAX_WAL_REPLAY_AGGREGATE_BYTES);
+    const term = "x" ** 100;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    {
+        const eng = try Engine.init(io, alloc, tmp.dir);
+        defer eng.deinit();
+        for (1..21) |id| try eng.indexDocument(id, &doc(term));
+        const log = try readLog(tmp.dir);
+        defer alloc.free(log);
+        try eng.flush();
+        // As if the log could not be cut after the flush.
+        try eng.wal_file.writePositionalAll(io, log, 0);
+        eng.wal_writer.offset = log.len;
+        try eng.indexDocument(21, &doc(term));
+    }
+    setReplayCap(1000);
+    const eng = try Engine.init(io, alloc, tmp.dir);
+    defer eng.deinit();
+    for (1..22) |id| try testing.expectEqual(@as(usize, 1), try hits(eng, term, id));
+    try eng.indexDocument(22, &doc(term));
 }

@@ -57,6 +57,11 @@ pub const MAX_POSTINGS_BYTES: u64 = 4 * 1024 * 1024 * 1024; // 4 GiB
 /// the cap per (term, segment), not per query overall.
 pub const MAX_POSTINGS_BYTES_PER_QUERY: u64 = 256 * 1024 * 1024; // 256 MiB
 
+/// The automatic flush also starts once the log is this long, so that replay
+/// always accepts it: what one write may add on top is less than the cap
+/// above (`Engine.indexDocumentBatch`).
+pub const MAX_WAL_BYTES_BEFORE_FLUSH: u64 = 256 * 1024 * 1024;
+
 /// Default memtable flush threshold in distinct documents. Exceeding this
 /// triggers an automatic flush in `Engine.indexDocument` / `deleteDocument`
 /// so memtable memory is bounded regardless of caller behavior
