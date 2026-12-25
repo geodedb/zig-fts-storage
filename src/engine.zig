@@ -89,6 +89,9 @@ pub const LeftOutSegment = struct {
     err: anyerror,
 };
 
+/// TEST-ONLY: the payload replay accepts, for engines opened from now on.
+pub var test_replay_cap: if (builtin.is_test) u64 else void = if (builtin.is_test) limits.MAX_WAL_REPLAY_AGGREGATE_BYTES else {};
+
 pub const Engine = struct {
     allocator: Allocator,
     io: std.Io,
@@ -182,6 +185,8 @@ pub const Engine = struct {
 
     /// TEST-ONLY: documents in the memtable that start an automatic flush.
     test_flush_docs: if (builtin.is_test) u64 else void = if (builtin.is_test) limits.DEFAULT_MEMTABLE_FLUSH_THRESHOLD_DOCS else {},
+    /// TEST-ONLY: bytes in the log that start an automatic flush.
+    test_flush_bytes: if (builtin.is_test) u64 else void = if (builtin.is_test) limits.MAX_WAL_BYTES_BEFORE_FLUSH else {},
 
     /// Thread that owns this Engine instance. Captured in `init`; every
     /// mutating method asserts the caller is on the same thread in debug
@@ -283,6 +288,7 @@ pub const Engine = struct {
         engine.left_out = .empty;
         errdefer engine.left_out.deinit(allocator);
         if (builtin.is_test) engine.test_flush_docs = limits.DEFAULT_MEMTABLE_FLUSH_THRESHOLD_DOCS;
+        if (builtin.is_test) engine.test_flush_bytes = limits.MAX_WAL_BYTES_BEFORE_FLUSH;
 
         // Ensure subdirectories exist. Dir mode 0o700 (owner-only) keeps the
         // WAL and segment data unreadable to other local users on POSIX
@@ -764,8 +770,15 @@ pub const Engine = struct {
             };
             const rec = rec_opt orelse break;
             if (rec.txn_id > max_seen_txn) max_seen_txn = rec.txn_id;
+            // In a segment already. A log that could not be cut after its
+            // flush may be longer than what replay accepts (SONNY-8470).
+            if (rec.txn_id <= self.current_manifest.last_checkpoint_lsn) {
+                var rec_mut = rec;
+                rec_mut.deinit(self.allocator);
+                continue;
+            }
             total_payload_bytes += @as(u64, rec.payload.len);
-            if (total_payload_bytes > limits.MAX_WAL_REPLAY_AGGREGATE_BYTES) {
+            if (total_payload_bytes > replayCap()) {
                 // `rec` is not yet appended to `all`, so it would otherwise
                 // leak; defer-cleanup tears down `all` but not this orphan.
                 var rec_mut = rec;
@@ -808,11 +821,11 @@ pub const Engine = struct {
         var pos_buf: std.ArrayListUnmanaged(u32) = .empty;
         defer pos_buf.deinit(self.allocator);
 
-        // Third pass: apply payload records whose txn was committed and
-        // sits past the checkpoint. begin/commit themselves contribute no
+        // Third pass: apply payload records whose txn was committed (only
+        // those past the checkpoint are in the list). begin/commit
+        // themselves contribute no
         // payload to apply.
         for (all.items) |r| {
-            if (r.txn_id <= self.current_manifest.last_checkpoint_lsn) continue;
             if (!committed.contains(r.txn_id)) continue;
             switch (r.record_type) {
                 .index_doc => try self.applyIndexDocPayload(r.doc_id, r.payload, &pos_buf),
@@ -1022,8 +1035,8 @@ pub const Engine = struct {
             }
         }
 
-        // Auto-flush so memtable memory is bounded regardless of caller
-        // behavior (SEC-EXT-0702). The threshold is currently a compile-time
+        // Auto-flush so memtable memory and the log are bounded regardless of
+        // caller behavior (SEC-EXT-0702). The threshold is currently a compile-time
         // constant; configurable per-engine threshold is deferred.
         self.flushAfterWrite();
     }
@@ -1068,6 +1081,15 @@ pub const Engine = struct {
             }
             try self.checkNotDeleted(d.doc_id);
         }
+
+        // The batch goes on top of a log that is just short of an automatic
+        // flush, and replay has to accept both (SONNY-8470).
+        const max_bytes = if (builtin.is_test) self.test_flush_bytes else limits.MAX_WAL_BYTES_BEFORE_FLUSH;
+        var batch_bytes: u64 = 0;
+        for (docs) |d| {
+            for (d.terms) |t| batch_bytes += 4 + t.term.len + t.positions.len * 5;
+        }
+        if (batch_bytes > replayCap() - max_bytes) return error.BatchTooLarge;
 
         try self.flushBeforeWrite();
 
@@ -1226,9 +1248,14 @@ pub const Engine = struct {
         // so one that is due already ran at the top (SEC-EXT-0702).
     }
 
+    fn replayCap() u64 {
+        return if (builtin.is_test) test_replay_cap else limits.MAX_WAL_REPLAY_AGGREGATE_BYTES;
+    }
+
     fn flushDue(self: *const Engine) bool {
         const limit = if (builtin.is_test) self.test_flush_docs else limits.DEFAULT_MEMTABLE_FLUSH_THRESHOLD_DOCS;
-        return self.memtable.total_docs >= limit;
+        const max_bytes = if (builtin.is_test) self.test_flush_bytes else limits.MAX_WAL_BYTES_BEFORE_FLUSH;
+        return self.memtable.total_docs >= limit or self.wal_writer.offset >= max_bytes;
     }
 
     /// The automatic flush after a write. The write is durable and applied,
