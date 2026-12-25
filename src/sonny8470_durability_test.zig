@@ -326,3 +326,34 @@ test "SONNY-8470: records a manifest covers do not count towards the replay limi
     for (1..22) |id| try testing.expectEqual(@as(usize, 1), try hits(eng, term, id));
     try eng.indexDocument(22, &doc(term));
 }
+
+test "SONNY-8470: a failed write that cannot be taken back durably stops further writes" {
+    const Write = enum { index, batch, delete };
+    for ([_]Write{ .index, .batch, .delete }) |kind| for (1..3) |failures| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        {
+            const eng = try Engine.init(io, alloc, tmp.dir);
+            defer eng.deinit();
+            try eng.indexDocument(1, &doc("t"));
+            const before = eng.wal_writer.offset;
+            eng.wal_writer.test_fail_syncs = failures;
+            try testing.expectError(error.InputOutput, switch (kind) {
+                .index => eng.indexDocument(2, &doc("t")),
+                .batch => eng.indexDocumentBatch(&.{.{ .doc_id = 2, .terms = &doc("t") }}),
+                .delete => eng.deleteDocument(1),
+            });
+            // The write's own sync, and the one that takes it back.
+            try testing.expectEqual(@as(usize, 0), eng.wal_writer.test_fail_syncs);
+            try testing.expectEqual(before, eng.wal_writer.offset);
+            if (failures == 2) {
+                try testing.expectError(error.ReopenRequired, eng.indexDocument(3, &doc("t")));
+            } else try eng.indexDocument(3, &doc("t"));
+        }
+        const eng = try Engine.init(io, alloc, tmp.dir);
+        defer eng.deinit();
+        try testing.expectEqual(@as(usize, 1), try hits(eng, "t", 1));
+        try testing.expectEqual(@as(usize, 0), try hits(eng, "t", 2));
+        try testing.expectEqual(2 - failures, try hits(eng, "t", 3));
+    };
+}

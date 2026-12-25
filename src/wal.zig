@@ -2,6 +2,7 @@
 // Copyright (c) 2024-2026 CodePros
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const utils = @import("utils.zig");
 const limits = @import("limits.zig");
@@ -129,6 +130,8 @@ pub const WalWriter = struct {
     /// preserves the pre-WRK-037 on-disk format byte-for-byte
     /// (SEC-02, SEC-EXT-0401, GAP-0027).
     hmac_key: ?[]const u8 = null,
+    /// TEST-ONLY: how many of the next syncs fail.
+    test_fail_syncs: if (builtin.is_test) usize else void = if (builtin.is_test) 0 else {},
 
     /// The file must allow reading and writing: initialization queries its size.
     pub fn init(io: std.Io, file: std.Io.File, allocator: Allocator) !WalWriter {
@@ -184,6 +187,10 @@ pub const WalWriter = struct {
     }
 
     pub fn sync(self: *WalWriter) !void {
+        if (builtin.is_test and self.test_fail_syncs > 0) {
+            self.test_fail_syncs -= 1;
+            return error.InputOutput;
+        }
         try self.file.sync(self.io);
     }
 
